@@ -2,6 +2,7 @@
 // The menu is our own (neonmenu.*), opened with F12 or the pad's View button.
 #include "natives.h"  // includes main.h, types.h and nativecaller.h
 #include "duty.h"
+#include "els.h"
 #include "neonmenu.h"
 
 #include <string>
@@ -63,10 +64,12 @@ static void scriptMain() {
     buildMenus();
     nm::init("Leonida", "FIRST RESPONSE");
     duty::init();
+    els::init();
     duty::log("Leonida First Response loaded");
     for (;;) {
         nm::tick(&g_main);
         duty::tick();
+        els::tick();
         if (g_pending != Pending::None) runPending();
         WAIT(0);
     }
@@ -77,6 +80,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         g_module = module;
         scriptRegister(module, scriptMain);
     } else if (reason == DLL_PROCESS_DETACH) {
+        els::shutdown();
         nm::shutdown();
         scriptUnregister(module);
     }

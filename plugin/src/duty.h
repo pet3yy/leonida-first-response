@@ -24,6 +24,8 @@ struct PatrolCar {
 const std::vector<PatrolCar>& patrolCars();
 
 bool onDuty();
+// The car brought at the start of the shift; none off duty.
+Vehicle patrolCar();
 // Script fiber only: these wait for the world to stream in and for outfits to load.
 bool goOnDuty(int station, int car);
 void goOffDuty();

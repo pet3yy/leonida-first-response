@@ -48,6 +48,9 @@ inline Item submenu(const char* label, const char* desc, Menu* m) {
 void init(const char* bannerTitle, const char* tagline);
 // Closes the menu (it fades out). Any time on the script thread.
 void close();
+bool isOpen();
+// The game window's width / height, for anything else that draws.
+float aspect();
 // From DllMain on detach.
 void shutdown();
 // Every frame from the script loop: reads input, draws. Pass the root menu.

@@ -205,6 +205,7 @@ void policeOff() {
 const std::vector<Station>& stations() { return kStations; }
 const std::vector<PatrolCar>& patrolCars() { return kCars; }
 bool onDuty() { return g_onDuty; }
+Vehicle patrolCar() { return g_car; }
 
 void log(const char* fmt, ...) {
     char msg[512];

@@ -339,6 +339,14 @@ void init(const char* bannerTitle, const char* tagline) {
 }
 
 void close() { g_open = false; }
+bool isOpen() { return g_open; }
+
+float aspect() {
+    static ULONGLONG checked = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (now - checked > 1000) windowMetrics(), checked = now;
+    return g_ar;
+}
 
 void shutdown() { keyboardHandlerUnregister(onKey); }
 
