@@ -20,21 +20,37 @@ int g_pattern = 1;
 bool g_driving = false;
 bool g_confirmed = true;     // the car has shown the state it was last told
 ULONGLONG g_toldAt = 0;
+enum class Siren { Idle, Start, Pattern } g_siren = Siren::Idle;  // what is still to do to get the siren sounding
+ULONGLONG g_sirenAt = 0;                                         // and when
 bool g_lightsPressed = false, g_patternPressed = false;
 
-// Native ids published by the VISE project's reverse engineering (natives.h has them unnamed).
-bool isLawVehicle(Vehicle v) { return vh::invoke<BOOL>(0x1A222320871FDED3ull, v) != FALSE; }
+// Native id published by the VISE project's reverse engineering (natives.h has it unnamed).
 void setSirenState(Vehicle v, int state) { VEHICLE::_0x23E82748BCEE97B8(v, state, 0, 0); }
 
 bool lightsOn() { return VEHICLE::IS_VEHICLE_SIREN_ON(g_car) != FALSE; }
 
-// Lights are the siren state; the sound is a separate mute. Muted while off too, so the game's own button
-// starts with lights only, and while nobody is at the wheel.
+// Lights are the siren state; the sound is a separate mute. Muted while off too, so the game's own button starts with
+// lights only, and while nobody is at the wheel. Unmuting lights that already burn stays silent (seen in game: the
+// game said the audio was on, nothing was heard); the sound only starts with the lights, switched on by 0x1B91...
+// So for the siren: everything off, unmuted, then on again a moment later.
 void apply() {
-    setSirenState(g_car, g_stage == kOff ? 0 : g_pattern);
-    VEHICLE::SET_VEHICLE_HAS_MUTED_SIRENS(g_car, g_stage != kSiren || !g_driving);
+    const bool sound = g_stage == kSiren && g_driving;
+    setSirenState(g_car, g_stage == kOff || sound ? 0 : g_pattern);
+    VEHICLE::SET_VEHICLE_HAS_MUTED_SIRENS(g_car, !sound);
     g_toldAt = GetTickCount64();
     g_confirmed = false;
+    g_siren = sound ? Siren::Start : Siren::Idle;
+    g_sirenAt = g_toldAt + 200;
+}
+
+void startSiren() {
+    const ULONGLONG now = GetTickCount64();
+    if (g_siren == Siren::Idle || now < g_sirenAt) return;
+    if (g_siren == Siren::Start) VEHICLE::_0x1B9107B9A2DDFF65(g_car, TRUE);
+    else setSirenState(g_car, g_pattern);
+    g_siren = g_siren == Siren::Start && g_pattern != 1 ? Siren::Pattern : Siren::Idle;
+    g_sirenAt = now + 300;
+    g_toldAt = now;
 }
 
 void setStage(int stage, const char* why) {
@@ -52,7 +68,7 @@ Vehicle drivenPoliceCar() {
     const Vehicle v = PED::GET_VEHICLE_PED_IS_USING(me, FALSE);
     if (!v.valid() || VEHICLE::GET_PED_IN_VEHICLE_SEAT(v, -1) != me) return {};
     if (v == duty::patrolCar() || v == g_car) return v;  // g_car: still ours after going off duty in it
-    if (v != checked) checked = v, police = isLawVehicle(v);
+    if (v != checked) checked = v, police = duty::isLawVehicle(v);
     return police ? v : Vehicle{};
 }
 
@@ -137,14 +153,17 @@ void shutdown() { keyboardHandlerUnregister(onKey); }
 
 void tick() {
     const Vehicle v = drivenPoliceCar();
-    if (g_car.valid() && !ENTITY::DOES_ENTITY_EXIST(g_car)) g_car = Vehicle{}, g_stage = kOff, g_driving = false;
+    if (g_car.valid() && !ENTITY::DOES_ENTITY_EXIST(g_car)) g_car = Vehicle{}, g_stage = kOff, g_driving = false, g_siren = Siren::Idle;
 
     if (v.valid() && (!g_driving || v != g_car)) enterCar(v);
     else if (!v.valid() && g_driving) {
         g_driving = false;
         setStage(g_stage, "left the car");  // lights stay on, siren quiet until the player is back
     }
-    if (g_car.valid()) watchCar();
+    if (g_car.valid()) {
+        if (g_siren != Siren::Idle) startSiren();  // the lights are off and on by our own doing meanwhile
+        else watchCar();
+    }
 
     if (g_driving) {
         blockGameKey(kLightsKey);

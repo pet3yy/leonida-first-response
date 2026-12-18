@@ -5,20 +5,42 @@
 #include "els.h"
 #include "neonmenu.h"
 #include "pointer.h"
+#include "uniform.h"
 
 #include <string>
 
 static HMODULE g_module;
 
-static nm::Menu g_main{"PATROL MENU", {}}, g_callouts{"CALLOUT TYPES", {}};
-static int g_station = 0, g_car = 0;
+static nm::Menu g_main{"PATROL MENU", {}}, g_callouts{"CALLOUT TYPES", {}}, g_uniform{"UNIFORM", {}};
+static int g_station = 0, g_car = 0, g_kind = 0, g_piece = 0;
 
 // Menu callbacks run inside the menu's input handling; anything that waits (teleport, outfits) runs from the
 // script loop instead, after the menu has closed.
-enum class Pending { None, OnDuty, OffDuty, SavePos };
+enum class Pending { None, OnDuty, OffDuty, SavePos, Dress, Piece };
 static Pending g_pending = Pending::None;
 
 static void note(const std::string& s) { showNotification(s.c_str()); }
+
+// The cars and uniforms of the chosen station's force.
+static void fillForce(nm::Item& cars, nm::Item& kinds) {
+    cars.opts.clear(), kinds.opts.clear();
+    for (const duty::PatrolCar& c : duty::patrolCars(g_station)) cars.opts.push_back(c.name);
+    for (const uniform::Kind& k : uniform::kinds(duty::stations()[static_cast<size_t>(g_station)].code)) kinds.opts.push_back(k.label);
+    cars.sel = kinds.sel = g_car = g_kind = 0;
+}
+
+// Rows 0 and 1 of the uniform menu stay; under them one switch per piece being worn.
+static void fillPieces() {
+    g_uniform.items.resize(2);
+    const std::vector<uniform::Piece>& pieces = uniform::pieces();
+    for (size_t i = 0; i < pieces.size(); ++i)
+        g_uniform.items.push_back(nm::check(pieces[i].name.c_str(), "Wear this piece, or take it off.", pieces[i].on, [i](nm::Item&) {
+            g_piece = static_cast<int>(i);
+            g_pending = Pending::Piece;
+        }));
+    const int n = static_cast<int>(g_uniform.items.size());
+    if (g_uniform.cur >= n) g_uniform.cur = g_uniform.top = 0;
+}
 
 static void buildMenus() {
     for (const char* c : {"Traffic Stop", "Robbery in Progress", "Vehicle Pursuit", "Domestic Disturbance", "Shots Fired"})
@@ -36,11 +58,17 @@ static void buildMenus() {
     g_main.items.push_back(nm::list("Station", duty::stations()[0].agency, names, 0, [](nm::Item& i) {
         g_station = i.sel;
         i.desc = duty::stations()[static_cast<size_t>(i.sel)].agency;
+        fillForce(g_main.items[2], g_uniform.items[0]);
     }));
-    std::vector<std::string> cars;
-    for (const duty::PatrolCar& c : duty::patrolCars()) cars.push_back(c.name);
-    g_main.items.push_back(nm::list("Patrol Car", "The car waiting for you at the start of your next shift.", cars, 0,
+    g_main.items.push_back(nm::list("Patrol Car", "Your agency's cars. The one you pick waits for you at the start of your next shift.", {}, 0,
                                     [](nm::Item& i) { g_car = i.sel; }));
+    g_uniform.items.push_back(nm::list("Type", "The uniforms this station's agency has.", {}, 0, [](nm::Item& i) { g_kind = i.sel; }));
+    g_uniform.items.push_back(nm::button("Change Into It", "Press again for another version of the same uniform.", [](nm::Item&) {
+        if (duty::onDuty()) g_pending = Pending::Dress;
+        else note("Go on duty first");
+    }));
+    fillForce(g_main.items[2], g_uniform.items[0]);
+    g_main.items.push_back(nm::submenu("Uniform", "Choose the uniform and which pieces of it you wear.", &g_uniform));
     g_main.items.push_back(nm::submenu("Callouts", "Choose which callouts can come in.", &g_callouts));
     g_main.items.push_back(nm::button("Request Backup", "Call nearby units to your position. (coming soon)",
                                       [](nm::Item&) { note("Backup isn't in yet"); }));
@@ -53,9 +81,18 @@ static void runPending() {
     g_pending = Pending::None;
     switch (p) {
         case Pending::OnDuty:
-            if (!duty::goOnDuty(g_station, g_car)) g_main.items[0].checked = false;
+            if (!duty::goOnDuty(g_station, g_car, g_kind)) g_main.items[0].checked = false;
+            fillPieces();
             break;
-        case Pending::OffDuty: duty::goOffDuty(); break;
+        case Pending::OffDuty: duty::goOffDuty(), fillPieces(); break;
+        case Pending::Dress:
+            if (!uniform::wear(duty::stations()[static_cast<size_t>(g_station)].code, g_kind)) note("That uniform couldn't be loaded");
+            fillPieces();
+            break;
+        case Pending::Piece:
+            if (!uniform::setPiece(g_piece, !uniform::pieces()[static_cast<size_t>(g_piece)].on)) note("That piece couldn't be changed");
+            fillPieces();
+            break;
         case Pending::SavePos: duty::savePosition(); break;
         default: break;
     }

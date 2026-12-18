@@ -2,11 +2,14 @@
 
 #include "hash64.h"
 #include "natives.h"
+#include "uniform.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
 
@@ -30,16 +33,38 @@ const std::vector<Station> kStations = {
     {"Watson Bay Police Department", "WBPD", "Watson Bay", "wb", -4989.0f, -3375.9f},
 };
 
-// Models and police presets: Kerosene's vehicles.txt, read there from the game files. Which agency each livery
-// belongs to isn't known yet, so they are numbered.
+// Police presets from Kerosene's vehicles.txt; which livery and light set belong to which force from the game data
+// listed by the Save Garage project. The first car of a force is its default.
+constexpr uint32_t kBuffalo = 0x845C4327, kStanier = 0x2CA274DE, kMontagne = 0xB6213FB3, kLowline = 0xA8CE1EF9,
+                   kBison = 0x272B583F, kGauntlet = 0x087D0BC4, kLandstalker = 0x82D4A58C, kGranger = 0xF6263CCA,
+                   kBlast = 0x825481B7;
 const std::vector<PatrolCar> kCars = {
-    {"Stanier 1", "stanierg2", 0x8BDE041C},   {"Stanier 2", "stanierg2", 0x2CA274DE},
-    {"Stanier 3", "stanierg2", 0x7F8AE636},   {"Stanier 4", "stanierg2", 0xD75192A7},
-    {"Buffalo 1", "buffalo6", 0x845C4327},    {"Buffalo 2", "buffalo6", 0x84F29776},
-    {"Buffalo 3", "buffalo6", 0x6FCFC207},    {"Buffalo Classic", "buffalo", 0x1FD2CC6C},
-    {"Gauntlet 1", "gauntlet4", 0x087D0BC4},  {"Gauntlet 2", "gauntlet4", 0x829DF565},
-    {"Granger", "granger", 0xF6263CCA},       {"Landstalker", "landstalker2", 0x82D4A58C},
-    {"Bison 1", "bison1800", 0x272B583F},     {"Bison 2", "bison1800", 0x916E4C03},
+    {"vc", "Buffalo", "buffalo6", kBuffalo, 0x888559CA, 0x5603AC09},
+    {"vc", "Stanier", "stanierg2", kStanier, 0x92B1CE13, 0x5603AC09},
+    {"vc", "Montagne", "montagne", kMontagne, 0x87E79DD1, 0x5603AC09},
+    {"vc", "Lowline", "lowline", kLowline, 0x7D06B144, 0x5603AC09},
+    {"vb", "Buffalo", "buffalo6", kBuffalo, 0x05945925, 0x5603AC09},
+    {"vb", "Bison", "bison1800", kBison, 0x719E7CF6, 0x5603AC09},
+    {"vb", "Gauntlet", "gauntlet4", kGauntlet, 0x706CDACC, 0},
+    {"vb", "Blast", "blast", kBlast, 0x414D456D, 0x5603AC09},
+    {"lc", "Stanier", "stanierg2", kStanier, 0x0A172919, 0x17D1D9DD},
+    {"lc", "Montagne", "montagne", kMontagne, 0x6314F401, 0x17D1D9DD},
+    {"lc", "Bison", "bison1800", kBison, 0xC20D23F7, 0x17D1D9DD},
+    {"lc", "Lowline", "lowline", kLowline, 0x7F8BC244, 0x17D1D9DD},
+    {"lc", "Blast", "blast", kBlast, 0x1748E4B5, 0x17D1D9DD},
+    {"ab", "Lowline", "lowline", kLowline, 0x162FF782, 0x82972784},
+    {"ab", "Bison", "bison1800", kBison, 0x2CC247ED, 0x82972784},
+    {"bv", "Buffalo", "buffalo6", kBuffalo, 0xE94E2194, 0x17D1D9DD},
+    {"bv", "Landstalker", "landstalker2", kLandstalker, 0x16451492, 0x17D1D9DD},
+    {"bv", "Gauntlet", "gauntlet4", kGauntlet, 0x5EBD43E5, 0},
+    {"ca", "Buffalo", "buffalo6", kBuffalo, 0x7EBE88D0, 0x7E6C0562},
+    {"ca", "Landstalker", "landstalker2", kLandstalker, 0xC42F5333, 0x7E6C0562},
+    {"ca", "Gauntlet", "gauntlet4", kGauntlet, 0x35829E27, 0},
+    {"ca", "Blast", "blast", kBlast, 0xD22E120B, 0x7E6C0562},
+    {"ha", "Stanier", "stanierg2", kStanier, 0xDEC09781, 0x5603AC09},
+    {"ha", "Granger", "granger", kGranger, 0xB9BB6F73, 0x5603AC09},
+    {"ws", "Buffalo", "buffalo6", kBuffalo, 0xCF9815D3, 0x17D1D9DD},
+    {"wb", "Blast", "blast", kBlast, 0xA2270D87, 0x7E6C0562},
 };
 
 constexpr int kDefaultMaxWanted = 5;
@@ -49,7 +74,6 @@ Vehicle g_car;
 int g_carMarker = 0;
 int g_maxWanted = 0;
 ULONGLONG g_lastGuard = 0;
-uint32_t g_ownOutfit = 0, g_uniform = 0;
 
 Ped me() { return PLAYER::PLAYER_PED_ID(); }
 Vector3 v3(float x, float y, float z) { Vector3 v; v.x = x; v.y = y; v.z = z; return v; }
@@ -146,60 +170,64 @@ bool goToStreet(float x, float y, Vector3* spot) {
     return false;
 }
 
-// The uniform is copied off a hidden police ped of that force (outfitSave), then put on the player (outfitApply).
-bool wearUniform(const Station& s) {
-    const Ped p = me();
-    const char g = PED::IS_PED_MALE(p) ? 'm' : 'f';
-    std::vector<std::string> names;
-    char buf[64];
-    for (const char* kind : {"policeambient", "policebeach", "policebike", "policedispatch", "policeboat"}) {
-        snprintf(buf, sizeof(buf), "s_%c_x_%s_%s_00", g, s.code, kind);
-        names.push_back(buf);
-    }
-    snprintf(buf, sizeof(buf), "s_%c_x_vb_policeambient_00", g);  // fallback: a force known to have a patrol uniform
-    names.push_back(buf);
+// Turns a plain car into its police version: body kit, light bar and livery. The native (unnamed in natives.h; tested
+// in game by Kerosene's authors) says nothing back, so the car's parts are compared before and after.
+std::vector<uint32_t> partsOf(Vehicle v) {
+    std::vector<uint32_t> list(512);
+    const int n = getVehicleParts(v, list.data(), static_cast<int>(list.size()));
+    list.resize(static_cast<size_t>(n < 0 ? 0 : n > 512 ? 512 : n));
+    return list;
+}
 
-    const Vector3 at = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(p, v3(0.f, -3.f, 0.f));
-    for (const std::string& n : names) {
-        Ped cop;
-        if (!spawnPed(vm::name64(n), at, 0.f, &cop)) {  // unknown models are refused; ViceHook.log says why
-            if (cop.valid()) ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&cop));
-            continue;
-        }
-        ENTITY::SET_ENTITY_VISIBLE(cop, FALSE);
-        ENTITY::FREEZE_ENTITY_POSITION(cop, TRUE);
-        const uint32_t o = outfitSave(cop);
-        ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&cop));
-        if (!o) { log("uniform %s: no outfit saved", n.c_str()); continue; }
-        if (!g_ownOutfit) g_ownOutfit = outfitSave(p);
-        if (outfitApply(p, o)) {
-            if (g_uniform) outfitRelease(g_uniform);
-            g_uniform = o;
-            log("uniform %s applied", n.c_str());
-            return true;
-        }
-        log("uniform %s: outfitApply failed", n.c_str());
-        outfitRelease(o);
+bool makePolice(Vehicle v, uint32_t preset) {
+    const std::vector<uint32_t> before = partsOf(v);
+    vh::invoke<void>(0x6641A3E95C5A9BCFull, v, static_cast<uint64_t>(preset));
+    for (const ULONGLONG end = GetTickCount64() + 1000; GetTickCount64() < end;) {  // the parts are swapped over some frames
+        WAIT(0);
+        if (partsOf(v) != before) return true;
     }
     return false;
 }
 
-// Turns a plain car into its police version: body kit, light bar and livery. The native (unnamed in natives.h; tested
-// in game by Kerosene's authors) says nothing back, so the car's parts are compared before and after.
-bool makePolice(Vehicle v, uint32_t preset) {
-    const auto parts = [v] {
-        std::vector<uint32_t> list(512);
-        const int n = getVehicleParts(v, list.data(), static_cast<int>(list.size()));
-        list.resize(static_cast<size_t>(n < 0 ? 0 : n > 512 ? 512 : n));
-        return list;
-    };
-    const std::vector<uint32_t> before = parts();
-    vh::invoke<void>(0x6641A3E95C5A9BCFull, v, static_cast<uint64_t>(preset));
-    for (const ULONGLONG end = GetTickCount64() + 1000; GetTickCount64() < end;) {  // the parts are swapped over some frames
-        WAIT(0);
-        if (parts() != before) return true;
+// Puts the force's own livery and light set on. The preset is still swapping parts in and may put its own back, so
+// the livery has to stay on for a moment before it counts.
+bool makeAgency(Vehicle v, const PatrolCar& c) {
+    ULONGLONG since = 0;
+    bool asked = false;
+    for (const ULONGLONG end = GetTickCount64() + 2000; GetTickCount64() < end; WAIT(50)) {
+        const std::vector<uint32_t> parts = partsOf(v);
+        bool all = true;
+        for (const uint32_t part : {c.livery, c.lights}) {
+            if (!part || std::find(parts.begin(), parts.end(), part) != parts.end()) continue;
+            all = false, asked = true;
+            addVehiclePart(v, part);
+        }
+        const ULONGLONG now = GetTickCount64();
+        since = !all ? 0 : since ? since : now;
+        if (since && now - since >= 300) return log("car: %s livery %08X on%s", c.code, c.livery, asked ? "" : " (the preset's own)"), true;
     }
+    log("car: %s livery %08X or lights %08X did NOT stay on", c.code, c.livery, c.lights);
     return false;
+}
+
+// No door lock, no "clone key" / hotwire prompt: the two natives clear the car's immobiliser. From Kerosene (MIT),
+// whose authors checked it in game.
+void unlock(Vehicle v) {
+    VEHICLE::SET_VEHICLE_DOORS_LOCKED(v, 1);
+    VEHICLE::_0xE0EF4FFB6A7C23C7(v, FALSE);
+    VEHICLE::_0xEF7185CF3B34C7C6(v, FALSE);
+}
+
+// Every police car near the player; the game may lock them again, so it is repeated.
+void unlockPoliceCars() {
+    static std::vector<Entity> cars(1024);
+    const int n = worldGetAll(VH_WORLD_VEHICLES, cars.data(), static_cast<int>(cars.size()));
+    const Vector3 at = ENTITY::GET_ENTITY_COORDS(me(), FALSE);
+    for (int i = 0; i < n && i < static_cast<int>(cars.size()); ++i) {
+        const Vehicle v = cars[static_cast<size_t>(i)];
+        const Vector3 c = ENTITY::GET_ENTITY_COORDS(v, FALSE);
+        if (std::hypot(c.x - at.x, c.y - at.y) < 30.f && (v == g_car || isLawVehicle(v))) unlock(v);
+    }
 }
 
 // Brings the patrol car to SPOT, or to the road if the game knows one close by, and stands the player at its door.
@@ -230,8 +258,10 @@ bool bringCar(const PatrolCar& c, Vector3 spot) {
     if (!g_carMarker) log("car: the game made no map marker");
     const bool police = makePolice(g_car, c.preset);
     if (!police) showNotification("The car's police kit didn't go on (see LeonidaFR.log)");
+    else if (!makeAgency(g_car, c)) showNotification("The car may carry another agency's markings (see LeonidaFR.log)");
+    unlock(g_car);
     log("car: %s at %.1f %.1f %.1f on %s, police kit %s, counts as police: %d", c.name, spot.x, spot.y, spot.z,
-        road ? "a road" : "open ground", police ? "on" : "NOT on", vh::invoke<BOOL>(0x1A222320871FDED3ull, g_car) != FALSE);
+        road ? "a road" : "open ground", police ? "on" : "NOT on", isLawVehicle(g_car));
     settle(p);
     return true;
 }
@@ -298,7 +328,13 @@ void policeOn() {
 }  // namespace
 
 const std::vector<Station>& stations() { return kStations; }
-const std::vector<PatrolCar>& patrolCars() { return kCars; }
+std::vector<PatrolCar> patrolCars(int station) {
+    std::vector<PatrolCar> cars;
+    for (const PatrolCar& c : kCars)
+        if (!std::strcmp(c.code, kStations[static_cast<size_t>(station)].code)) cars.push_back(c);
+    return cars;
+}
+bool isLawVehicle(Vehicle v) { return vh::invoke<BOOL>(0x1A222320871FDED3ull, v) != FALSE; }
 bool onDuty() { return g_onDuty; }
 Vehicle patrolCar() { return g_car; }
 
@@ -326,10 +362,13 @@ void tick() {
     if (!g_onDuty || now - g_lastGuard < 500) return;  // the game's scripts set these back now and then
     g_lastGuard = now;
     policeOff();
+    unlockPoliceCars();
 }
 
-bool goOnDuty(int i, int car) {
-    if (i < 0 || i >= static_cast<int>(kStations.size()) || car < 0 || car >= static_cast<int>(kCars.size())) return false;
+bool goOnDuty(int i, int car, int uniformKind) {
+    if (i < 0 || i >= static_cast<int>(kStations.size())) return false;
+    const std::vector<PatrolCar> cars = patrolCars(i);
+    if (car < 0 || car >= static_cast<int>(cars.size())) return false;
     const Station& s = kStations[static_cast<size_t>(i)];
     log("going on duty: %s, %s", s.agency, s.place);
     showNotification("Leonida First Response: heading to the station...");
@@ -337,26 +376,21 @@ bool goOnDuty(int i, int car) {
     if (!g_onDuty) g_maxWanted = PLAYER::GET_MAX_WANTED_LEVEL();
     g_onDuty = true;
     policeOff();
-    if (!wearUniform(s)) showNotification("No uniform could be loaded (see LeonidaFR.log)");
+    if (!uniform::wear(s.code, uniformKind)) showNotification("No uniform could be loaded (see LeonidaFR.log)");
     Vector3 spot{};
     if (!goToStreet(s.x, s.y, &spot)) {
         showNotification("Couldn't reach the station: ground didn't load. Try again.");
         goOffDuty();
         return false;
     }
-    if (!bringCar(kCars[static_cast<size_t>(car)], spot)) showNotification("No patrol car could be brought here (see LeonidaFR.log)");
+    if (!bringCar(cars[static_cast<size_t>(car)], spot)) showNotification("No patrol car could be brought here (see LeonidaFR.log)");
     const std::string msg = std::string("On duty: ") + s.agency + ", " + s.place;
     showNotification(msg.c_str());
     return true;
 }
 
 void goOffDuty() {
-    if (g_ownOutfit) {
-        if (!outfitApply(me(), g_ownOutfit)) log("off duty: own outfit failed to apply");
-        outfitRelease(g_ownOutfit);
-        g_ownOutfit = 0;
-    }
-    if (g_uniform) { outfitRelease(g_uniform); g_uniform = 0; }
+    uniform::takeOff();
     if (g_onDuty) {
         policeOn();
         showNotification("Off duty");
