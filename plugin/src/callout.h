@@ -10,6 +10,9 @@ void init();
 void shutdown();
 // Every frame from the script loop.
 void tick();
+// Every frame from a script of its own: makes the people and cars. The game takes many frames for each, and the siren,
+// the keys and the screen mustn't wait for that.
+void work();
 
 // Dispatch calls in an active shooter at a public place nearby. Script loop only, on duty.
 void summon();

@@ -58,10 +58,10 @@ int main(int, char** a) {
     g->SetTextRenderingHint(TextRenderingHintAntiAlias);
     LinearGradientBrush sky(Point(0, 0), Point(0, H), Color(255, 120, 150, 190), Color(255, 70, 72, 80));
     g->FillRectangle(&sky, 0, 0, W, H);
-    if (scene == "off") hud::elsPanel({0, false, false, 0}, 0);
-    if (scene == "stage2") hud::elsPanel({2, false, false, 2}, 0);
-    if (scene == "stage3") hud::elsPanel({3, true, false, 4}, 0), hud::prompt("E", "PULL OVER");
-    if (scene == "burst") hud::elsPanel({1, false, true, 0}, 0);
+    if (scene == "off") hud::elsPanel({0, false, false, ""}, 0);
+    if (scene == "stage2") hud::elsPanel({2, false, false, ""}, 0);
+    if (scene == "stage3") hud::elsPanel({3, true, false, "WAIL"}, 0), hud::prompt("E", "PULL OVER");
+    if (scene == "burst") hud::elsPanel({1, false, true, "PHASER"}, 0);
     if (scene == "stop") {
         static nm::Menu menu, sub;
         menu.subtitle = "MARISOL QUINTERO", menu.compact = true;
@@ -81,7 +81,7 @@ int main(int, char** a) {
     if (scene == "callout") {
         hud::card("CALLOUT: ACTIVE SHOOTER", {{"Place", "Vice City Shopping Plaza"}, {"District", "Crosstown"}, {"Distance", "0.9 km"}, {"Response", "CODE 3", true}});
         hud::say("DISPATCH", "All units, active shooter at Vice City Shopping Plaza, Crosstown.");
-        hud::prompt("Y", "ACCEPT CALLOUT"), hud::guide("SELECTED CAR", -0.4f, 23.f), hud::elsPanel({3, true, false, 1}, 0);
+        hud::prompt("Y", "ACCEPT CALLOUT"), hud::guide("SELECTED CAR", -0.4f, 23.f), hud::elsPanel({3, true, false, "HI-LO"}, 0);
         hud::tick(GetTickCount64());
     }
     CLSID png;

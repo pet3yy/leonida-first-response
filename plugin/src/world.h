@@ -8,6 +8,7 @@ namespace world {
 
 constexpr int kNormalDriving = 786603;                        // GTA V's "drive normally" flags; unconfirmed for this game
 constexpr int kNoRedLights = kNormalDriving & ~128;           // the same without stopping at red lights
+constexpr int kRush = (kNoRedLights & ~3) | 4 | 16;           // police in a hurry: around the other cars, not waiting behind them
 
 inline Ped me() { return PLAYER::PLAYER_PED_ID(); }
 inline Vector3 v3(float x, float y, float z) { Vector3 v; v.x = x, v.y = y, v.z = z; return v; }

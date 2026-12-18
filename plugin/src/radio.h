@@ -14,4 +14,8 @@ std::vector<int16_t> samples(Clip c);
 void init();
 void play(Clip c);
 
+// For other sounds made here: into the temp folder, and from there. An id for audioStop; 0: not played (logged).
+bool write(const wchar_t* name, const std::vector<int16_t>& pcm);
+int play(const wchar_t* name, float volume);
+
 }  // namespace radio

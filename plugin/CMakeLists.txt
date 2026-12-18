@@ -14,7 +14,7 @@ set(VICEHOOK_SDK "${CMAKE_SOURCE_DIR}/SDK" CACHE PATH "ViceHook SDK folder (inc/
 
 add_library(LeonidaFR SHARED src/plugin.cpp src/neonmenu.cpp src/duty.cpp src/uniform.cpp src/els.cpp src/pointer.cpp
             src/hud.cpp src/person.cpp src/stop.cpp src/traffic.cpp
-            src/radio.cpp src/callout.cpp)
+            src/radio.cpp src/siren.cpp src/callout.cpp)
 set_target_properties(LeonidaFR PROPERTIES SUFFIX ".asi")
 target_include_directories(LeonidaFR PRIVATE "${VICEHOOK_SDK}/inc")
 target_link_libraries(LeonidaFR PRIVATE "${VICEHOOK_SDK}/lib/ViceHook.lib")

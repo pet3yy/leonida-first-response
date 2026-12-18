@@ -77,10 +77,8 @@ void elsPanel(const Els& e, uint64_t ms) {
     text("SIREN", in, ry, 0.0155f, kLav, kLeft, kBold);
     dot(in + 0.064f, ry + 0.0075f, 0.0065f, sound ? (flip ? kPink : kYellow) : 0x2A1A5AFF);
     text(e.burst ? "BURST" : e.siren ? "ON" : "OFF", in + 0.077f, ry, 0.0155f, sound ? kWhite : kDim, kLeft, kBold);
-    text("TYPE", in + half + 0.002f, ry, 0.0155f, kLav, kLeft, kBold);
-    for (int i = 0; i < 5; ++i)
-        dot(in + half + 0.084f + 0.0135f * static_cast<float>(i), ry + 0.0075f, i == e.tone ? 0.0065f : 0.0040f,
-            i == e.tone ? (sound ? kCyan : kLav) : 0x4A3A82FF);
+    text("AUTO", in + half + 0.002f, ry, 0.0155f, kLav, kLeft, kBold);
+    if (sound) text(e.sound, in + inW, ry, 0.0155f, kCyan, kRight, kBold);
 
     // the keys, in two rows of two
     rect(in, y + 0.132f, inW, 0.0010f, 0x5A1A9AFF);
