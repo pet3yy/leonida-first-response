@@ -49,24 +49,25 @@ struct Maker {
     }
 };
 
-std::wstring path(const wchar_t* name) {
+std::wstring path(Clip c) {
     wchar_t dir[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, dir);
-    return std::wstring(dir) + name;
+    return std::wstring(dir) + kFiles[static_cast<int>(c)];
 }
 
-}  // namespace
-
-bool write(const wchar_t* name, const std::vector<int16_t>& pcm) {
+bool write(Clip c) {
+    const std::vector<int16_t> pcm = samples(c);
     const uint32_t bytes = static_cast<uint32_t>(pcm.size() * 2), rate = kRate, fmtSize = 16, riff = 36 + bytes, perSecond = kRate * 2;
     const uint16_t kind = 1, channels = 1, block = 2, bits = 16;
     FILE* f = nullptr;
-    if (_wfopen_s(&f, path(name).c_str(), L"wb") != 0 || !f) return false;
+    if (_wfopen_s(&f, path(c).c_str(), L"wb") != 0 || !f) return false;
     fwrite("RIFF", 1, 4, f), fwrite(&riff, 4, 1, f), fwrite("WAVEfmt ", 1, 8, f), fwrite(&fmtSize, 4, 1, f), fwrite(&kind, 2, 1, f), fwrite(&channels, 2, 1, f);
     fwrite(&rate, 4, 1, f), fwrite(&perSecond, 4, 1, f), fwrite(&block, 2, 1, f), fwrite(&bits, 2, 1, f), fwrite("data", 1, 4, f), fwrite(&bytes, 4, 1, f);
     const bool ok = fwrite(pcm.data(), 2, pcm.size(), f) == pcm.size();
     return fclose(f) == 0 && ok;
 }
+
+}  // namespace
 
 std::vector<int16_t> samples(Clip c) {
     Maker m;
@@ -83,17 +84,14 @@ std::vector<int16_t> samples(Clip c) {
 
 void init() {
     for (const Clip c : {Clip::Call, Clip::Talk, Clip::Key})
-        if (!write(kFiles[static_cast<int>(c)], samples(c))) duty::log("radio: a sound couldn't be written to the temp folder");
+        if (!write(c)) duty::log("radio: a sound couldn't be written to the temp folder");
 }
 
-void play(Clip c) { play(kFiles[static_cast<int>(c)], 0.55f); }
-
-int play(const wchar_t* name, float volume) {
-    if (const int id = audioPlay(path(name).c_str(), volume, FALSE)) return id;
+void play(Clip c) {
+    if (audioPlay(path(c).c_str(), 0.55f, FALSE)) return;
     char why[160] = {};
     audioError(why, sizeof(why));
     duty::log("radio: not played: %s", why);
-    return 0;
 }
 
 }  // namespace radio

@@ -4,7 +4,6 @@
 #include "hud.h"
 #include "natives.h"
 #include "neonmenu.h"
-#include "siren.h"
 
 #include <string>
 
@@ -13,7 +12,18 @@ namespace {
 
 constexpr int kStages = 3, kPatterns = 5;  // the game's siren state: 0 off, 1-5 light patterns
 constexpr ULONGLONG kSettleMs = 1000;      // how long the car may take to show what it was told
-constexpr ULONGLONG kBurstMs = 500;        // at least, so it can be heard
+constexpr ULONGLONG kBurstMs = 800;        // at least, so it can be heard: the sound needs 0.2 s to start
+constexpr ULONGLONG kToneMs = 5500;        // how long one siren sounds before the next
+
+// The game's own sirens: parts of one slot, each the siren of another of its vehicles (Kerosene's vehicle_model_parts).
+struct Tone {
+    const char* name;
+    uint32_t part;
+    int shift;  // how far its siren state is from stage 3's pattern: the state may choose the sound too
+};
+constexpr Tone kTones[] = {{"POLICE", 0xE98F6CA0, 0}, {"MOTORBIKE", 0xDF00DD2C, 2}, {"RIOT VAN", 0x0E9C0DE4, 1},
+                           {"BOAT", 0xDA316D9E, 3}, {"AMBULANCE", 0x1C31DB84, 4}, {"QUAD", 0xE2AC8285, 1}};
+constexpr int kToneCount = static_cast<int>(sizeof(kTones) / sizeof(kTones[0]));
 
 Vehicle g_car;  // the police car last driven
 int g_stage = 0;
@@ -22,10 +32,15 @@ bool g_burst = false;
 ULONGLONG g_burstUntil = 0;
 int g_pattern[kStages] = {1, 3, 5};  // per stage
 bool g_driving = false;
+int g_tone = 0;
+int g_only = -1;         // the one siren to stay on, chosen in the menu to listen to it; -1: they take turns
+ULONGLONG g_toneAt = 0;  // when it began
 
 bool g_confirmed = true;  // the car has shown the state it was last told
 ULONGLONG g_toldAt = 0;
-ULONGLONG g_relightAt = 0;  // when lights that were put out to start afresh come on; 0: nothing to do
+enum class Start { None, Unmute, Lights, Pattern } g_start = Start::None;  // what is still to do to get the siren sounding
+ULONGLONG g_startAt = 0;                                          // and when
+bool g_sounding = false;
 
 // A key with one job for a tap and another for holding it.
 struct TapHold {
@@ -53,21 +68,68 @@ void setSirenState(Vehicle v, int state) { VEHICLE::_0x23E82748BCEE97B8(v, state
 bool lightsOn() { return VEHICLE::IS_VEHICLE_SIREN_ON(g_car) != FALSE; }
 bool wantLights() { return g_stage > 0 || g_burst; }
 bool wantSound() { return g_driving && ((g_stage == kStages && g_siren) || g_burst); }
-int patternNow() { return g_pattern[g_stage ? g_stage - 1 : kStages - 1]; }
+int patternNow() {
+    const int p = g_pattern[g_stage ? g_stage - 1 : kStages - 1];
+    return g_stage == kStages && g_siren && g_only < 0 ? (p - 1 + kTones[g_tone].shift) % kPatterns + 1 : p;
+}
+void putTone() {
+    for (const Tone& t : kTones)
+        if (t.part != kTones[g_tone].part && duty::hasPart(g_car, t.part)) removeVehiclePart(g_car, t.part);
+    if (!duty::hasPart(g_car, kTones[g_tone].part)) addVehiclePart(g_car, kTones[g_tone].part);
+}
 
-// The lights are the game's siren state. Its siren sound stays muted in the player's car: that one is ours (siren.h).
-// Lights that just went out: told the state it already has, the car does nothing. So everything off, and on again a
-// moment later.
-void apply(const char* why) {
-    const ULONGLONG now = GetTickCount64();
-    const bool fromOff = wantLights() && !lightsOn();
-    setSirenState(g_car, fromOff || !wantLights() ? 0 : patternNow());
-    g_relightAt = fromOff ? now + 200 : 0;
+// From one siren to the next. Lights out alone doesn't end the sound (leonida-patrol's notes), and then the car would go
+// on with the old one: so silenced and switched off first, and a moment for the new part to load.
+void changeTone(const char* why) {
     VEHICLE::SET_VEHICLE_HAS_MUTED_SIRENS(g_car, TRUE);
-    VEHICLE::SET_VEHICLE_ACT_AS_IF_HAS_SIREN_ON(g_car, wantSound());  // so that traffic still makes way, if the name is right
-    g_toldAt = now;
+    setSirenState(g_car, 0);
+    VEHICLE::_0x1B9107B9A2DDFF65(g_car, FALSE);
+    putTone();
+    g_start = Start::Unmute, g_startAt = GetTickCount64() + 300;
+    g_toldAt = GetTickCount64();
+    g_sounding = g_confirmed = false;
+    duty::log("els: to siren %s (%s)", kTones[g_tone].name, why);
+}
+
+// Lights are the siren state; the sound is a separate mute. Muted while off too, so the game's own horn button starts
+// with lights only, and while nobody is at the wheel. The sound only starts when the lights are switched on unmuted,
+// by 0x1B91... (works in game): so everything off, unmuted, and on again a moment later.
+// Lights that just went out need the same: told the state it already has, the car does nothing.
+void apply(const char* why) {
+    const bool sound = wantSound();
+    if (sound && g_sounding) setSirenState(g_car, patternNow());  // already sounding: only the pattern may differ
+    else {
+        const bool fromOff = sound || (wantLights() && !lightsOn());
+        setSirenState(g_car, fromOff || !wantLights() ? 0 : patternNow());
+        VEHICLE::SET_VEHICLE_HAS_MUTED_SIRENS(g_car, !sound);
+        if (sound) putTone();
+        g_start = sound ? Start::Lights : fromOff ? Start::Pattern : Start::None;
+        g_startAt = GetTickCount64() + 200;
+        g_sounding = false;
+    }
+    g_toldAt = GetTickCount64();
     g_confirmed = false;
     duty::log("els: stage %d pattern %d siren %d burst %d (%s)", g_stage, patternNow(), g_siren, g_burst, why);
+}
+
+void startSiren() {
+    const ULONGLONG now = GetTickCount64();
+    if (now < g_startAt) return;
+    if (g_start == Start::Unmute) {
+        VEHICLE::SET_VEHICLE_HAS_MUTED_SIRENS(g_car, FALSE);
+        g_start = Start::Lights, g_startAt = now + 100;
+        return;
+    }
+    if (g_start == Start::Lights) {
+        VEHICLE::_0x1B9107B9A2DDFF65(g_car, TRUE);
+        g_sounding = true, g_toneAt = now;
+        int others = 0;
+        for (const Tone& t : kTones) others += t.part != kTones[g_tone].part && duty::hasPart(g_car, t.part);
+        duty::log("els: siren %s, state %d, part on the car: %d, others still on it: %d", kTones[g_tone].name, patternNow(), duty::hasPart(g_car, kTones[g_tone].part), others);
+    } else setSirenState(g_car, patternNow());
+    g_start = g_start == Start::Lights && patternNow() != 1 ? Start::Pattern : Start::None;
+    g_startAt = now + 300;
+    g_toldAt = now;
 }
 
 // The police car the player is driving, or none.
@@ -91,6 +153,7 @@ void enterCar(Vehicle v) {
         g_stage = g_siren ? kStages : lightsOn() ? 2 : 0;
     }
     VEHICLE::SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED(v, TRUE);  // the light bar goes dark with the engine off
+    g_sounding = false;
     apply("in the car");
 }
 
@@ -112,6 +175,7 @@ void watchCar() {
     if (on == want) return;
     // The lights changed and it wasn't us: at the wheel that is the game's horn button, which flips them. It is our
     // siren button. With nobody at the wheel the game switched them off: put them back.
+    g_sounding = false;
     if (g_driving) g_siren = !(g_siren && g_stage == kStages), g_stage = kStages, apply("horn button");
     else if (now - g_toldAt > 2000) apply("put back");
 }
@@ -134,7 +198,6 @@ void init() {
         const int p = static_cast<int>(GetPrivateProfileIntW(L"LightPatterns", kStageNames[i], g_pattern[i], ini.c_str()));
         if (p >= 1 && p <= kPatterns) g_pattern[i] = p;
     }
-    siren::init();
     keyboardHandlerRegister(onKey);
 }
 void shutdown() { keyboardHandlerUnregister(onKey); }
@@ -154,11 +217,22 @@ void setPattern(int s, int p) {
     if (g_driving && g_stage == s) apply("pattern chosen");
 }
 
+std::vector<std::string> sirens() {
+    std::vector<std::string> names = {"All in Turn"};
+    for (const Tone& t : kTones) names.push_back(t.name);
+    return names;
+}
+void chooseSiren(int i) {
+    g_only = i - 1;
+    if (i) g_tone = i - 1;
+    if (wantSound()) changeTone("menu");
+}
+
 void tick() {
     const ULONGLONG now = GetTickCount64();
     const Vehicle v = drivenPoliceCar();
     if (g_car.valid() && !ENTITY::DOES_ENTITY_EXIST(g_car))
-        g_car = Vehicle{}, g_stage = 0, g_siren = g_burst = g_driving = false, g_relightAt = 0;
+        g_car = Vehicle{}, g_stage = 0, g_siren = g_burst = g_driving = g_sounding = false, g_start = Start::None;
 
     if (v.valid() && (!g_driving || v != g_car)) enterCar(v);
     else if (!v.valid() && g_driving) {
@@ -166,24 +240,24 @@ void tick() {
         apply("left the car");  // lights stay on, siren quiet until the player is back
     }
     if (g_car.valid()) {
-        if (!g_relightAt) watchCar();
-        else if (now >= g_relightAt) setSirenState(g_car, patternNow()), g_relightAt = 0, g_toldAt = now;
+        if (g_start != Start::None) startSiren();  // the lights are off and on by our own doing meanwhile
+        else watchCar();
     }
 
-    const TapHold::Did lights = g_lightsKey.tick(now), sound = g_sirenKey.tick(now);
-    if (!g_driving) return siren::tick(false, false, now);
+    const TapHold::Did lights = g_lightsKey.tick(now), siren = g_sirenKey.tick(now);
+    if (!g_driving) return;
     for (const TapHold* k : {&g_lightsKey, &g_sirenKey}) blockGameKey(static_cast<int>(k->key));
     if (lights == TapHold::Did::Tap) {
         g_stage = g_stage % kStages + 1;
         if (g_stage < kStages) g_siren = false;
         apply("next stage");
     } else if (lights == TapHold::Did::Hold && g_stage) g_stage = 0, g_siren = false, apply("lights off");
-    if (sound == TapHold::Did::Tap) g_siren = !(g_siren && g_stage == kStages), g_stage = kStages, apply("siren key");
-    else if (sound == TapHold::Did::Hold) g_burst = true, g_burstUntil = now + kBurstMs, apply("burst");
+    if (siren == TapHold::Did::Tap) g_siren = !(g_siren && g_stage == kStages), g_stage = kStages, apply("siren key");
+    else if (siren == TapHold::Did::Hold) g_burst = true, g_burstUntil = now + kBurstMs, apply("burst");
     if (g_burst && now > g_burstUntil && !(GetAsyncKeyState(static_cast<int>(g_sirenKey.key)) & 0x8000)) g_burst = false, apply("burst over");
 
-    siren::tick(wantSound(), g_burst, now);
-    if (!nm::isOpen()) hud::elsPanel({g_stage, g_siren && g_stage == kStages, g_burst, siren::name(siren::current())}, now);
+    if (g_sounding && !g_burst && g_start == Start::None && g_only < 0 && now - g_toneAt > kToneMs) g_tone = (g_tone + 1) % kToneCount, changeTone("their turn");
+    if (!nm::isOpen()) hud::elsPanel({g_stage, g_siren && g_stage == kStages, g_burst, kTones[g_tone].name}, now);
 }
 
 }  // namespace els

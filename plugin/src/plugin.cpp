@@ -7,7 +7,6 @@
 #include "hud.h"
 #include "neonmenu.h"
 #include "pointer.h"
-#include "siren.h"
 #include "stop.h"
 #include "traffic.h"
 #include "uniform.h"
@@ -81,9 +80,9 @@ static void buildMenus() {
     for (int s = 1; s <= 3; ++s)
         g_lights.items.push_back(nm::list(("Stage " + std::to_string(s)).c_str(), "The light pattern of this stage. Shown at once if it is on now.", patterns,
                                           els::pattern(s) - 1, [s](nm::Item& i) { els::setPattern(s, i.sel + 1); }));
-    g_lights.items.push_back(nm::list("Siren Volume", "The siren of your own car. The game's volume settings don't change it.", {"Quiet", "Normal", "Loud"}, siren::volume(),
-                                      [](nm::Item& i) { siren::setVolume(i.sel); }));
-    g_main.items.push_back(nm::submenu("Emergency Lights", "The light pattern of each stage, and the siren's volume.", &g_lights));
+    g_lights.items.push_back(nm::list("Siren", "Your siren goes through the game's sirens by itself. Pick one to hear only that one.", els::sirens(), 0,
+                                      [](nm::Item& i) { els::chooseSiren(i.sel); }));
+    g_main.items.push_back(nm::submenu("Emergency Lights", "The light pattern of each stage, and the siren.", &g_lights));
     g_main.items.push_back(nm::submenu("Callouts", "Have dispatch call one in.", &g_callouts));
     g_main.items.push_back(nm::button("Request Backup", "Call nearby units to your position. (coming soon)",
                                       [](nm::Item&) { note("Backup isn't in yet"); }));
