@@ -12,7 +12,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")  # no VC
 # The SDK folder of a ViceHook release zip. Point this at a newer one to build against it.
 set(VICEHOOK_SDK "${CMAKE_SOURCE_DIR}/SDK" CACHE PATH "ViceHook SDK folder (inc/ and lib/)")
 
-add_library(LeonidaFR SHARED src/plugin.cpp src/neonmenu.cpp src/duty.cpp src/els.cpp)
+add_library(LeonidaFR SHARED src/plugin.cpp src/neonmenu.cpp src/duty.cpp src/els.cpp src/pointer.cpp)
 set_target_properties(LeonidaFR PROPERTIES SUFFIX ".asi")
 target_include_directories(LeonidaFR PRIVATE "${VICEHOOK_SDK}/inc")
 target_link_libraries(LeonidaFR PRIVATE "${VICEHOOK_SDK}/lib/ViceHook.lib")

@@ -4,6 +4,7 @@
 #include "duty.h"
 #include "els.h"
 #include "neonmenu.h"
+#include "pointer.h"
 
 #include <string>
 
@@ -70,6 +71,7 @@ static void scriptMain() {
         nm::tick(&g_main);
         duty::tick();
         els::tick();
+        pointer::tick();
         if (g_pending != Pending::None) runPending();
         WAIT(0);
     }

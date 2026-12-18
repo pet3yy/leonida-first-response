@@ -45,6 +45,7 @@ constexpr int kDefaultMaxWanted = 5;
 
 bool g_onDuty = false;
 Vehicle g_car;
+int g_carMarker = 0;
 int g_maxWanted = 0;
 ULONGLONG g_lastGuard = 0;
 uint32_t g_ownOutfit = 0, g_uniform = 0;
@@ -78,6 +79,19 @@ bool groundZ(Vector3 at, float* z, bool* faulted) {
     return true;
 }
 
+// Holds the player frozen where they are until the ground there has loaded (5 s at most), so they can't fall through.
+void settle(Ped p) {
+    ENTITY::FREEZE_ENTITY_POSITION(p, TRUE);
+    ULONGLONG loadedAt = 0;
+    for (const ULONGLONG end = GetTickCount64() + 5000; GetTickCount64() < end; WAIT(0)) {
+        STREAMING::REQUEST_COLLISION_AT_COORD(ENTITY::GET_ENTITY_COORDS(p, FALSE));
+        const ULONGLONG now = GetTickCount64();
+        loadedAt = ENTITY::HAS_COLLISION_LOADED_AROUND_ENTITY(p) ? (loadedAt ? loadedAt : now) : 0;
+        if (loadedAt && now - loadedAt >= 500) break;
+    }
+    ENTITY::FREEZE_ENTITY_POSITION(p, FALSE);
+}
+
 // Holds the player frozen above the spot until collision streams in, then sets them on the ground (the order ViceMenu
 // found works under larp-based layers, where the ground native faults on unloaded collision). FALSE: put back.
 bool teleportTo(float x, float y) {
@@ -108,15 +122,7 @@ bool teleportTo(float x, float y) {
         return false;
     }
     place(p, v3(x, y, z + 1.0f));
-    // Collision that loaded from 150 m up can stop short of the ground: stay frozen until it reads loaded here too.
-    loadedAt = 0;
-    for (const ULONGLONG end = GetTickCount64() + 5000; GetTickCount64() < end; WAIT(0)) {
-        STREAMING::REQUEST_COLLISION_AT_COORD(ENTITY::GET_ENTITY_COORDS(p, FALSE));
-        const ULONGLONG now = GetTickCount64();
-        loadedAt = ENTITY::HAS_COLLISION_LOADED_AROUND_ENTITY(p) ? (loadedAt ? loadedAt : now) : 0;
-        if (loadedAt && now - loadedAt >= 500) break;
-    }
-    ENTITY::FREEZE_ENTITY_POSITION(p, FALSE);
+    settle(p);  // collision that loaded from 150 m up can stop short of the ground
     log("teleported to %.1f %.1f %.1f", x, y, z + 1.0f);
     return true;
 }
@@ -159,38 +165,72 @@ bool wearUniform(const Station& s) {
     return false;
 }
 
-// Parks the patrol car on the nearest road and stands the player at the driver's door. FALSE: no car, player not moved.
+// The nearest road within 150 m. Roads load a while after a teleport, and until then the game finds none: keep asking.
+bool findRoad(Vector3 at, Vector3* pos, float* heading) {
+    const ULONGLONG start = GetTickCount64();
+    float away = -1.f;
+    for (; GetTickCount64() - start < 15000; WAIT(100)) {
+        alignas(16) Vector3 node{};
+        alignas(16) float h[4] = {};
+        if (!PATHFIND::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING(at, reinterpret_cast<Any>(&node), reinterpret_cast<Any>(h), 1, 3.f, FALSE)) continue;
+        away = std::hypot(node.x - at.x, node.y - at.y);
+        if (away > 150.f) continue;  // a far one can be all that has loaded so far
+        *pos = node;
+        *heading = h[0];
+        log("car: road %.0f m away, found after %d ms", away, static_cast<int>(GetTickCount64() - start));
+        return true;
+    }
+    log("car: no road within 150 m after 15 s (nearest seen: %.0f m, -1 = none)", away);
+    return false;
+}
+
+// Without a road: the lowest dry ground around the building, so nobody is left on its roof.
+bool findGround(Vector3 at, Vector3* pos) {
+    float best = at.z - 2.f;
+    bool found = false;
+    int faults = 0;
+    for (int i = 0; i < 24 && faults < 2; ++i) {
+        const float a = static_cast<float>(i % 8) * 0.7854f, r = 25.f + 15.f * static_cast<float>(i / 8);
+        const Vector3 spot = v3(at.x + r * std::cos(a), at.y + r * std::sin(a), 0.f);
+        float z = 0.f;
+        bool faulted = false;
+        if (groundZ(spot, &z, &faulted) && z > 0.5f && z < best) best = z, *pos = v3(spot.x, spot.y, z), found = true;
+        faults += faulted;
+    }
+    log(found ? "car: using open ground at %.1f %.1f %.1f" : "car: no lower ground around the station", pos->x, pos->y, pos->z);
+    return found;
+}
+
+// Parks the patrol car on the nearest road and stands the player at the driver's door. FALSE: no car.
 bool bringCar(const PatrolCar& c) {
+    if (g_carMarker) mapMarkerRemove(g_carMarker), g_carMarker = 0;
     if (g_car.valid() && ENTITY::DOES_ENTITY_EXIST(g_car)) ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&g_car));
     g_car = Vehicle{};
 
     const Ped p = me();
     const Vector3 at = ENTITY::GET_ENTITY_COORDS(p, FALSE);
-    alignas(16) Vector3 node{};
-    alignas(16) float heading[4] = {};
-    if (!PATHFIND::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING(at, reinterpret_cast<Any>(&node), reinterpret_cast<Any>(heading), 1, 3.f, FALSE)) {
-        log("car: no road found");
-        return false;
-    }
-    const float away = std::hypot(node.x - at.x, node.y - at.y);
-    if (away > 150.f) {
-        log("car: nearest road is %.0f m away, too far", away);
-        return false;
-    }
-    if (!spawnVehicle(vm::name64(c.model), v3(node.x, node.y, node.z + 0.5f), heading[0], &g_car)) {
+    Vector3 node{};
+    float heading = 0.f;
+    if (!findRoad(at, &node, &heading) && !findGround(at, &node)) return false;
+    if (!spawnVehicle(vm::name64(c.model), v3(node.x, node.y, node.z + 0.5f), heading, &g_car)) {
         log("car: the game refused %s (ViceHook.log says why)", c.model);
         g_car = Vehicle{};
+        place(p, v3(node.x, node.y, node.z + 1.f));  // no car, but down on the street
+        settle(p);
         return false;
     }
     ENTITY::SET_ENTITY_AS_MISSION_ENTITY(g_car, TRUE, TRUE);  // the game must not clear it away mid-shift
     VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY(g_car, FALSE, 0, FALSE);
     const bool dressed = addVehiclePart(g_car, c.preset) != FALSE;
-    log("car: %s at %.1f %.1f %.1f, %.0f m from the station, police preset %s", c.name, node.x, node.y, node.z, away,
+    log("car: %s at %.1f %.1f %.1f, police preset %s", c.name, node.x, node.y, node.z,
         dressed ? "on" : "REFUSED");
 
     const Vector3 door = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(g_car, v3(-2.f, 0.3f, 0.2f));
     place(p, door);
+    settle(p);
     ENTITY::SET_ENTITY_HEADING(p, ENTITY::GET_ENTITY_HEADING(g_car));
+    g_carMarker = mapMarkerAddForEntity(g_car, VH_MARKER_FRIENDLY);
+    if (!g_carMarker) log("car: the game made no map marker");
     return true;
 }
 
@@ -237,7 +277,7 @@ bool goOnDuty(int i, int car) {
     if (i < 0 || i >= static_cast<int>(kStations.size()) || car < 0 || car >= static_cast<int>(kCars.size())) return false;
     const Station& s = kStations[static_cast<size_t>(i)];
     log("going on duty: %s, %s", s.agency, s.place);
-    showNotification("Leonida First Response: heading to the station...");
+    showNotification("Leonida First Response: heading to the station, this can take up to half a minute...");
     const bool uniform = wearUniform(s);
     if (!uniform) showNotification("No uniform could be loaded (see LeonidaFR.log)");
     if (!teleportTo(s.x, s.y)) {
@@ -267,6 +307,7 @@ void goOffDuty() {
         PLAYER::SET_POLICE_IGNORE_PLAYER(me(), FALSE);
         showNotification("Off duty");
     }
+    if (g_carMarker) mapMarkerRemove(g_carMarker), g_carMarker = 0;
     if (g_car.valid()) {  // left where it is; the game may clear it away now
         if (ENTITY::DOES_ENTITY_EXIST(g_car)) ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<Any>(&g_car));
         g_car = Vehicle{};
