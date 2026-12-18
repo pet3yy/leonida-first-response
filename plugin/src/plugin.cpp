@@ -3,8 +3,10 @@
 #include "natives.h"  // includes main.h, types.h and nativecaller.h
 #include "duty.h"
 #include "els.h"
+#include "hud.h"
 #include "neonmenu.h"
 #include "pointer.h"
+#include "stop.h"
 #include "uniform.h"
 
 #include <string>
@@ -84,7 +86,14 @@ static void runPending() {
             if (!duty::goOnDuty(g_station, g_car, g_kind)) g_main.items[0].checked = false;
             fillPieces();
             break;
-        case Pending::OffDuty: duty::goOffDuty(), fillPieces(); break;
+        case Pending::OffDuty: {
+            stop::cancel();
+            duty::goOffDuty();
+            const std::string report = stop::takeReport();
+            if (!report.empty()) note("Shift report: " + report);
+            fillPieces();
+            break;
+        }
         case Pending::Dress:
             if (!uniform::wear(duty::stations()[static_cast<size_t>(g_station)].code, g_kind)) note("That uniform couldn't be loaded");
             fillPieces();
@@ -103,11 +112,14 @@ static void scriptMain() {
     nm::init("Leonida", "FIRST RESPONSE");
     duty::init();
     els::init();
+    stop::init();
     duty::log("Leonida First Response loaded");
     for (;;) {
         nm::tick(&g_main);
         duty::tick();
         els::tick();
+        stop::tick();  // after els: the siren burst is the signal to pull over
+        hud::tick(GetTickCount64());
         pointer::tick();
         if (g_pending != Pending::None) runPending();
         WAIT(0);
@@ -120,6 +132,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         scriptRegister(module, scriptMain);
     } else if (reason == DLL_PROCESS_DETACH) {
         els::shutdown();
+        stop::shutdown();
         nm::shutdown();
         scriptUnregister(module);
     }

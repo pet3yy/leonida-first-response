@@ -73,20 +73,11 @@ bool g_onDuty = false;
 Vehicle g_car;
 int g_carMarker = 0;
 int g_maxWanted = 0;
+int g_station = 0;
 ULONGLONG g_lastGuard = 0;
 
 Ped me() { return PLAYER::PLAYER_PED_ID(); }
 Vector3 v3(float x, float y, float z) { Vector3 v; v.x = x; v.y = y; v.z = z; return v; }
-
-// A file next to ViceHook.dll: the mods folder. (Our own .asi runs from a copy in %TEMP%, so not next to it.)
-std::wstring modsFile(const wchar_t* name) {
-    wchar_t buf[MAX_PATH] = {};
-    HMODULE vh = GetModuleHandleW(L"ViceHook.dll");
-    const DWORD n = vh ? GetModuleFileNameW(vh, buf, MAX_PATH) : 0;
-    std::wstring p(buf, n);
-    const size_t slash = p.find_last_of(L"\\/");
-    return (slash == std::wstring::npos ? std::wstring() : p.substr(0, slash + 1)) + name;
-}
 
 void place(Entity e, Vector3 p) { ENTITY::SET_ENTITY_COORDS(e, p, FALSE, FALSE, FALSE, FALSE, -1.0f); }
 
@@ -230,6 +221,26 @@ void unlockPoliceCars() {
     }
 }
 
+}  // namespace
+
+bool spawnPoliceCar(const PatrolCar& c, Vector3 spot, float heading, Vehicle* car) {
+    if (!spawnVehicle(vm::name64(c.model), v3(spot.x, spot.y, spot.z + 0.5f), heading, car)) {
+        log("car: the game refused %s (ViceHook.log says why)", c.model);
+        *car = Vehicle{};
+        return false;
+    }
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(*car, TRUE, TRUE);  // the game must not clear it away mid-shift
+    VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY(*car, FALSE, 0, FALSE);
+    const bool police = makePolice(*car, c.preset);
+    if (!police) showNotification("The car's police kit didn't go on (see LeonidaFR.log)");
+    else if (!makeAgency(*car, c)) showNotification("The car may carry another agency's markings (see LeonidaFR.log)");
+    unlock(*car);
+    log("car: %s, police kit %s, counts as police: %d", c.name, police ? "on" : "NOT on", isLawVehicle(*car));
+    return true;
+}
+
+namespace {
+
 // Brings the patrol car to SPOT, or to the road if the game knows one close by, and stands the player at its door.
 // FALSE: no car; the player is on the street.
 bool bringCar(const PatrolCar& c, Vector3 spot) {
@@ -244,24 +255,15 @@ bool bringCar(const PatrolCar& c, Vector3 spot) {
     const bool road = PATHFIND::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING(spot, reinterpret_cast<Any>(&node), reinterpret_cast<Any>(heading), 1, 3.f, FALSE) &&
                       std::hypot(node.x - spot.x, node.y - spot.y) < 80.f;
     if (road) spot = node;
-    if (!spawnVehicle(vm::name64(c.model), v3(spot.x, spot.y, spot.z + 0.5f), road ? heading[0] : 0.f, &g_car)) {
-        log("car: the game refused %s (ViceHook.log says why)", c.model);
-        g_car = Vehicle{};
+    if (!spawnPoliceCar(c, spot, road ? heading[0] : 0.f, &g_car)) {
         settle(p);
         return false;
     }
-    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(g_car, TRUE, TRUE);  // the game must not clear it away mid-shift
-    VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY(g_car, FALSE, 0, FALSE);
     place(p, ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(g_car, v3(-2.f, 0.3f, 0.2f)));
     ENTITY::SET_ENTITY_HEADING(p, ENTITY::GET_ENTITY_HEADING(g_car));
     g_carMarker = mapMarkerAddForEntity(g_car, VH_MARKER_FRIENDLY);
     if (!g_carMarker) log("car: the game made no map marker");
-    const bool police = makePolice(g_car, c.preset);
-    if (!police) showNotification("The car's police kit didn't go on (see LeonidaFR.log)");
-    else if (!makeAgency(g_car, c)) showNotification("The car may carry another agency's markings (see LeonidaFR.log)");
-    unlock(g_car);
-    log("car: %s at %.1f %.1f %.1f on %s, police kit %s, counts as police: %d", c.name, spot.x, spot.y, spot.z,
-        road ? "a road" : "open ground", police ? "on" : "NOT on", isLawVehicle(g_car));
+    log("car: at %.1f %.1f %.1f on %s", spot.x, spot.y, spot.z, road ? "a road" : "open ground");
     settle(p);
     return true;
 }
@@ -336,7 +338,18 @@ std::vector<PatrolCar> patrolCars(int station) {
 }
 bool isLawVehicle(Vehicle v) { return vh::invoke<BOOL>(0x1A222320871FDED3ull, v) != FALSE; }
 bool onDuty() { return g_onDuty; }
+int station() { return g_station; }
 Vehicle patrolCar() { return g_car; }
+
+// Next to ViceHook.dll: the mods folder. (Our own .asi runs from a copy in %TEMP%, so not next to it.)
+std::wstring modsFile(const wchar_t* name) {
+    wchar_t buf[MAX_PATH] = {};
+    HMODULE vh = GetModuleHandleW(L"ViceHook.dll");
+    const DWORD n = vh ? GetModuleFileNameW(vh, buf, MAX_PATH) : 0;
+    const std::wstring p(buf, n);
+    const size_t slash = p.find_last_of(L"\\/");
+    return (slash == std::wstring::npos ? std::wstring() : p.substr(0, slash + 1)) + name;
+}
 
 void log(const char* fmt, ...) {
     char msg[512];
@@ -374,7 +387,7 @@ bool goOnDuty(int i, int car, int uniformKind) {
     showNotification("Leonida First Response: heading to the station...");
     // First of all, so the police have nothing to react to on arrival. On duty from here: goOffDuty undoes it all.
     if (!g_onDuty) g_maxWanted = PLAYER::GET_MAX_WANTED_LEVEL();
-    g_onDuty = true;
+    g_onDuty = true, g_station = i;
     policeOff();
     if (!uniform::wear(s.code, uniformKind)) showNotification("No uniform could be loaded (see LeonidaFR.log)");
     Vector3 spot{};

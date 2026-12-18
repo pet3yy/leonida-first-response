@@ -339,7 +339,9 @@ void init(const char* bannerTitle, const char* tagline) {
 }
 
 void close() { g_open = false; }
+void open(Menu* m) { g_open = true, g_stack.assign(1, m), g_snap = true, g_qn = 0; }
 bool isOpen() { return g_open; }
+bool isOpen(const Menu* m) { return g_open && !g_stack.empty() && g_stack.back() == m; }
 
 float aspect() {
     static ULONGLONG checked = 0;

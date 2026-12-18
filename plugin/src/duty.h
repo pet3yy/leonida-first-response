@@ -2,6 +2,7 @@
 #pragma once
 #include "main.h"
 
+#include <string>
 #include <vector>
 
 namespace duty {
@@ -29,17 +30,23 @@ std::vector<PatrolCar> patrolCars(int station);
 bool isLawVehicle(Vehicle v);
 
 bool onDuty();
+// Where the shift started, as an index into stations().
+int station();
 // The car brought at the start of the shift; none off duty.
 Vehicle patrolCar();
 // Script fiber only: these wait for the world to stream in and for outfits to load.
 bool goOnDuty(int station, int car, int uniformKind);
 void goOffDuty();
+// A car with the force's kit, markings and light set; the caller owns it. FALSE: none came.
+bool spawnPoliceCar(const PatrolCar& c, Vector3 spot, float heading, Vehicle* car);
 // Every frame from the script loop: keeps the real police off the player, and police cars unlocked, while on duty.
 void tick();
 // Once, before the loop: undoes a wanted level limit left by a plugin reload in the middle of a shift.
 void init();
 // Appends the player's position and heading to LeonidaFR-positions.txt next to ViceHook.dll.
 void savePosition();
+// The path of a file of ours, next to ViceHook.dll.
+std::wstring modsFile(const wchar_t* name);
 // Appends a line to LeonidaFR.log next to ViceHook.dll.
 void log(const char* fmt, ...);
 

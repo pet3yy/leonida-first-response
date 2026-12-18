@@ -35,9 +35,12 @@ void tick() {
     if (!car.valid() || nm::isOpen() || !ENTITY::DOES_ENTITY_EXIST(car)) return;
     const Ped me = PLAYER::PLAYER_PED_ID();
     if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE) && PED::GET_VEHICLE_PED_IS_USING(me, FALSE) == car) return;
+    mark(car, "PATROL CAR", 0xFF2E93FF, true);
+}
 
-    Vector3 at = ENTITY::GET_ENTITY_COORDS(car, FALSE);
-    const Vector3 my = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+void mark(Entity e, const char* text, uint32_t rgba, bool fromAfar) {
+    Vector3 at = ENTITY::GET_ENTITY_COORDS(e, FALSE);
+    const Vector3 my = ENTITY::GET_ENTITY_COORDS(PLAYER::PLAYER_PED_ID(), FALSE);
     const float away = std::sqrt((at.x - my.x) * (at.x - my.x) + (at.y - my.y) * (at.y - my.y) + (at.z - my.z) * (at.z - my.z));
     char dist[24];
     if (away < 1000.f) snprintf(dist, sizeof(dist), "%.0f m", away);
@@ -48,6 +51,7 @@ void tick() {
     const bool seen = GRAPHICS::GET_SCREEN_COORD_FROM_WORLD_COORD(at, reinterpret_cast<Any>(sx), reinterpret_cast<Any>(sy)) != FALSE;
     float x = sx[0], y = sy[0], dx = 0.f, dy = 1.f;
     if (!seen || !(x > 0.02f && x < 0.98f && y > 0.08f && y < 0.96f)) {
+        if (!fromAfar) return;
         // Out of view: on a ring round the middle of the screen, up = ahead of the camera. Camera angles are radians.
         const Vector3 cam = CAM::GET_GAMEPLAY_CAM_COORD();
         const float yaw = CAM::GET_GAMEPLAY_CAM_ROT(2).z, ex = at.x - cam.x, ey = at.y - cam.y;
@@ -60,9 +64,9 @@ void tick() {
     const float bob = 0.004f * std::sin(static_cast<float>(GetTickCount64() % 6283) / 160.f);
     const float ax = x + dx * bob / nm::aspect(), ay = y + dy * bob;
     arrow(ax, ay, dx, dy, 0.021f, 0x0B0620E0);
-    arrow(ax, ay, dx, dy, 0.016f, 0xFF2E93FF);
-    label("PATROL CAR", x, y - 0.062f, 0.018f, 0xFFFFFFFF);
-    label(dist, x, y - 0.043f, 0.016f, 0x19E6FFFF);
+    arrow(ax, ay, dx, dy, 0.016f, rgba);
+    label(text, x, y - 0.062f + (fromAfar ? 0.f : 0.018f), 0.018f, 0xFFFFFFFF);
+    if (fromAfar) label(dist, x, y - 0.043f, 0.016f, 0x19E6FFFF);
 }
 
 }  // namespace pointer
