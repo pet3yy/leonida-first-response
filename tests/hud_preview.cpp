@@ -60,7 +60,7 @@ int main(int, char** a) {
     g->FillRectangle(&sky, 0, 0, W, H);
     if (scene == "off") hud::elsPanel({0, false, false, ""}, 0);
     if (scene == "stage2") hud::elsPanel({2, false, false, ""}, 0);
-    if (scene == "stage3") hud::elsPanel({3, true, false, "TONE 2"}, 0), hud::prompt("E", "PULL OVER");
+    if (scene == "stage3") hud::elsPanel({3, true, false, "PHASER"}, 0), hud::prompt("E", "PULL OVER");
     if (scene == "burst") hud::elsPanel({1, false, true, "POLICE"}, 0);
     if (scene == "stop") {
         static nm::Menu menu, sub;

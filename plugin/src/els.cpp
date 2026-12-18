@@ -5,6 +5,7 @@
 #include "natives.h"
 #include "neonmenu.h"
 
+#include <atomic>
 #include <string>
 
 namespace els {
@@ -17,17 +18,9 @@ constexpr ULONGLONG kToneMs = 5500;        // how long one siren sounds before t
 
 constexpr uint32_t kSirenPart = 0xE98F6CA0;  // the police car's siren, a vehicle part like any other
 
-// The tones that siren has, in the order they take turns. The game picks one from the driver's controls (read in its
-// exe, build 1.0.2.1): horn left alone, horn held, horn held with the stick forward. What the last two are called is
-// not in there.
-struct Tone {
-    const char* name;
-    bool horn, forward;
-};
-constexpr Tone kTones[] = {{"WAIL", false, false}, {"TONE 2", true, false}, {"TONE 3", true, true}};
-constexpr ULONGLONG kOwnPressMs = 1500;
-constexpr int kToneCount = static_cast<int>(sizeof(kTones) / sizeof(kTones[0]));
-constexpr Hash kHorn = 0x63A0D258, kForward = 0x8A81C00C;  // INPUT_VEH_HORN, INPUT_VEH_MOVE_UD
+// The tones that take turns. The siren plays the wail, and the phaser for as long as the horn is held (read in the
+// game's exe, build 1.0.2.1). It has more, left out because the user doesn't like them.
+const char* const kTones[] = {"WAIL", "PHASER"};
 
 Vehicle g_car;  // the police car last driven
 int g_stage = 0;
@@ -36,14 +29,41 @@ bool g_burst = false;
 ULONGLONG g_burstUntil = 0;
 int g_pattern[kStages] = {1, 3, 5};  // per stage
 bool g_driving = false;
-int g_tone = 0;
+int g_tone = 0;          // index into kTones
 ULONGLONG g_toneAt = 0;  // when it began
-ULONGLONG g_heldAt = 0;  // when we last held the horn control
 
-// The player's own horn key. While we hold that control the game can't see it, so it is watched here.
-// shortcut: a pad's horn button goes unseen during those tones; read XInput if somebody misses it.
-volatile DWORD g_hornKey = 'N', g_lastKey = 0;  // N is VODKA's default; another one is noticed when it's used
-volatile ULONGLONG g_hornAt = 0, g_lastKeyAt = 0;
+// What the game knows about the horn button; the siren of the player's car has a pointer to it. Flags: 2 held, 32 down.
+struct HornPress {
+    float start, holdAfter, time;
+    uint8_t flags;
+};
+constexpr size_t kHornPressAt = 0xC0;  // that pointer's place in the siren; the pattern below contains it too
+
+// The game's update of that siren. For the phaser it is shown a horn that is held. Holding the real control for it
+// doesn't work: scripts miss a few frames in a hundred, the game takes the gaps for taps, and a tap ends the siren.
+using SirenUpdate = void (*)(uint8_t* siren);
+SirenUpdate g_sirenUpdate = nullptr;
+std::atomic<bool> g_phaser{false};
+std::atomic<int> g_inUpdate{0};
+void sirenUpdate(uint8_t* siren) {
+    ++g_inUpdate;
+    if (g_phaser) {
+        HornPress held{0.f, 0.f, 1.f, 2 | 32};
+        HornPress*& press = *reinterpret_cast<HornPress**>(siren + kHornPressAt);
+        HornPress* const real = press;
+        press = &held;
+        g_sirenUpdate(siren);
+        press = real;
+    } else g_sirenUpdate(siren);
+    --g_inUpdate;
+}
+void hookSiren(HMODULE module) {
+    int found = 0;
+    void* const at = patternFind("41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 58 C5 F8 29 74 24 40 48 89 CE 48 8B 49 48 48 8B 05 ? ? ? ? "
+                                 "48 8B 96 C0 00 00 00 4C 8D 66 40 48 8B 49 10 C5 FA 10 41 68", &found);
+    const bool ok = found == 1 && hookInstall(module, at, reinterpret_cast<void*>(&sirenUpdate), reinterpret_cast<void**>(&g_sirenUpdate), nullptr, 0) > 0;
+    duty::log("els: siren tones: %s (%d found)", ok ? "ready" : "not in this game version, wail only", found);
+}
 
 bool g_confirmed = true;  // the car has shown the state it was last told
 ULONGLONG g_toldAt = 0;
@@ -78,20 +98,6 @@ bool lightsOn() { return VEHICLE::IS_VEHICLE_SIREN_ON(g_car) != FALSE; }
 bool wantLights() { return g_stage > 0 || g_burst; }
 bool wantSound() { return g_driving && ((g_stage == kStages && g_siren) || g_burst); }
 int patternNow() { return g_pattern[g_stage ? g_stage - 1 : kStages - 1]; }
-
-// Every frame while the siren sounds: works its controls for the tone whose turn it is.
-void playTones(ULONGLONG now) {
-    static bool settled = true;
-    if (now - g_toneAt > kToneMs) g_tone = (g_tone + 1) % kToneCount, g_toneAt = now, settled = false;
-    const Tone& t = kTones[g_tone];
-    if (!settled && now - g_toneAt > 500) {
-        settled = true;
-        if (!t.horn) setSirenState(g_car, patternNow());  // while the horn is held the game shows a pattern of its own
-        duty::log("els: siren %s, horn %.2f, stick %.2f", t.name, PAD::GET_CONTROL_NORMAL(0, kHorn), PAD::GET_CONTROL_NORMAL(0, kForward));
-    }
-    if (t.horn) PAD::SET_CONTROL_VALUE_NEXT_FRAME(0, kHorn, 1.0f), g_heldAt = now;
-    if (t.forward) PAD::SET_CONTROL_VALUE_NEXT_FRAME(0, kForward, -1.0f);
-}
 
 // Lights are the siren state; the sound is a separate mute. Muted while off too, so the game's own horn button starts
 // with lights only, and while nobody is at the wheel. The sound only starts when the lights are switched on unmuted,
@@ -160,7 +166,7 @@ void watchCar() {
         else if (now - g_toldAt > kSettleMs) {
             duty::log("els: the car did not take stage %d", g_stage);
             g_confirmed = true;
-            if (want && now - g_heldAt > kOwnPressMs) {  // a car without emergency lights: don't keep asking
+            if (want) {  // a car without emergency lights: don't keep asking
                 if (g_driving) showNotification("This car's emergency lights didn't respond");
                 g_stage = 0, g_siren = false;
             }
@@ -170,18 +176,12 @@ void watchCar() {
     if (on == want) return;
     // The lights changed and it wasn't us: at the wheel that is the game's horn button, which flips them. It is our
     // siren button. With nobody at the wheel the game switched them off: put them back.
-    // Unless we held that button a moment ago and the player didn't touch it: let go too soon, it counts as a tap.
     g_sounding = false;
-    if (g_driving && now - g_heldAt < kOwnPressMs && now - g_hornAt > kOwnPressMs) apply("our own horn press");
-    else if (g_driving) g_siren = !(g_siren && g_stage == kStages), g_stage = kStages, apply("horn button");
+    if (g_driving) g_siren = !(g_siren && g_stage == kStages), g_stage = kStages, apply("horn button");
     else if (now - g_toldAt > 2000) apply("put back");
 }
 
 void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
-    if (!isUp && !wasDown) {
-        g_lastKey = key, g_lastKeyAt = GetTickCount64();
-        if (key == g_hornKey) g_hornAt = g_lastKeyAt;
-    }
     for (TapHold* k : {&g_lightsKey, &g_sirenKey}) {
         if (key != k->key) continue;
         if (isUp) k->released = true;
@@ -193,15 +193,19 @@ const wchar_t* kStageNames[kStages] = {L"Stage1", L"Stage2", L"Stage3"};
 
 }  // namespace
 
-void init() {
+void init(HMODULE module) {
     const std::wstring ini = duty::modsFile(L"LeonidaFR.ini");
     for (int i = 0; i < kStages; ++i) {
         const int p = static_cast<int>(GetPrivateProfileIntW(L"LightPatterns", kStageNames[i], g_pattern[i], ini.c_str()));
         if (p >= 1 && p <= kPatterns) g_pattern[i] = p;
     }
     keyboardHandlerRegister(onKey);
+    hookSiren(module);
 }
-void shutdown() { keyboardHandlerUnregister(onKey); }
+void shutdown() {
+    keyboardHandlerUnregister(onKey);
+    for (int i = 0; i < 100 && g_inUpdate; ++i) Sleep(1);  // ViceHook took the hook away; the game may still be in it
+}
 
 void soundOn(Vehicle v, int step) {
     if (step == 0) setSirenState(v, 0), VEHICLE::SET_VEHICLE_HAS_MUTED_SIRENS(v, FALSE);
@@ -235,7 +239,7 @@ void tick() {
     }
 
     const TapHold::Did lights = g_lightsKey.tick(now), siren = g_sirenKey.tick(now);
-    if (!g_driving) return;
+    if (!g_driving) return void(g_phaser = false);
     for (const TapHold* k : {&g_lightsKey, &g_sirenKey}) blockGameKey(static_cast<int>(k->key));
     if (lights == TapHold::Did::Tap) {
         g_stage = g_stage % kStages + 1;
@@ -244,16 +248,14 @@ void tick() {
     } else if (lights == TapHold::Did::Hold && g_stage) g_stage = 0, g_siren = false, apply("lights off");
     if (siren == TapHold::Did::Tap) g_siren = !(g_siren && g_stage == kStages), g_stage = kStages, apply("siren key");
     else if (siren == TapHold::Did::Hold) g_burst = true, g_burstUntil = now + kBurstMs, apply("burst");
-    static ULONGLONG hornSeen = 0;
-    const ULONGLONG hornAt = g_hornAt;
-    if (hornAt != hornSeen && g_sounding && g_siren && kTones[g_tone].horn) g_siren = false, apply("horn key");
-    hornSeen = hornAt;
-    if (now - g_heldAt > 500 && now - g_lastKeyAt < 100 && g_lastKey != g_hornKey && PAD::IS_CONTROL_JUST_PRESSED(0, kHorn))
-        g_hornKey = g_lastKey, g_hornAt = now, duty::log("els: the horn key is %lu", static_cast<unsigned long>(g_lastKey));
     if (g_burst && now > g_burstUntil && !(GetAsyncKeyState(static_cast<int>(g_sirenKey.key)) & 0x8000)) g_burst = false, apply("burst over");
 
-    if (g_sounding) playTones(now);
-    if (!nm::isOpen()) hud::elsPanel({g_stage, g_siren && g_stage == kStages, g_burst, kTones[g_tone].name}, now);
+    if (g_sounding && g_sirenUpdate && now - g_toneAt > kToneMs) {
+        g_tone = !g_tone, g_toneAt = now;
+        duty::log("els: siren %s", kTones[g_tone]);
+    }
+    g_phaser = g_sounding && g_tone == 1;
+    if (!nm::isOpen()) hud::elsPanel({g_stage, g_siren && g_stage == kStages, g_burst, kTones[g_tone]}, now);
 }
 
 }  // namespace els

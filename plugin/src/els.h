@@ -1,14 +1,14 @@
 // Emergency lighting: three light stages, a siren and a hand-held burst for the police car the player drives.
 //   Q tap: next stage      Q held: lights off
 //   G tap: siren on / off (on puts you in stage 3)      G held: siren burst
-// The siren goes through the police car's own tones by itself while it sounds. The game's own horn button works as the siren key too.
+// The siren switches between wail and phaser by itself while it sounds. The game's own horn button works as the siren key too.
 #pragma once
 #include "main.h"
 
 namespace els {
 
 // From the script thread, once.
-void init();
+void init(HMODULE module);
 // From DllMain on detach.
 void shutdown();
 // Every frame from the script loop.

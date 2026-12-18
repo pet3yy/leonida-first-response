@@ -157,7 +157,7 @@ static void scriptMain() {
     nm::init("Leonida", "FIRST RESPONSE");
     duty::init();
     traffic::init();
-    els::init();
+    els::init(g_module);
     stop::init();
     callout::init();
     buildMenus();  // after els, which knows the patterns
