@@ -1,40 +1,67 @@
-// LSPDFR for GTA VI: plugin entry. Only ViceHook's public API is used, so it runs on any layer ViceHook supports.
-// The menu is our own (neonmenu.*), opened with F12 or the pad's View button. Items are placeholders until the systems exist.
+// Leonida First Response: plugin entry. Only ViceHook's public API is used, so it runs on any layer ViceHook supports.
+// The menu is our own (neonmenu.*), opened with F12 or the pad's View button.
 #include "natives.h"  // includes main.h, types.h and nativecaller.h
+#include "duty.h"
 #include "neonmenu.h"
+
+#include <string>
 
 static HMODULE g_module;
 
+static nm::Menu g_main{"PATROL MENU", {}}, g_callouts{"CALLOUT TYPES", {}};
+static int g_station = 0;
+
+// Menu callbacks run inside the menu's input handling; anything that waits (teleport, outfits) runs from the
+// script loop instead, after the menu has closed.
+enum class Pending { None, OnDuty, OffDuty, SavePos };
+static Pending g_pending = Pending::None;
+
 static void note(const std::string& s) { showNotification(s.c_str()); }
 
-static nm::Menu g_main{"PATROL MENU", {}}, g_callouts{"CALLOUT TYPES", {}}, g_voices{"SELECT YOUR VOICE", {}};
-
 static void buildMenus() {
-    for (const char* v : {"White LSPD Male 1", "White LSPD Male 2", "Black LSPD Male 1", "Black LSPD Male 2",
-                          "White Sheriff Male 1", "White Sheriff Male 2", "Black Sheriff Male 1", "Black Sheriff Male 2"})
-        g_voices.items.push_back(nm::button(v, "Voice used for radio and dialogue. (placeholder)",
-                                            [](nm::Item& i) { note("Voice: " + i.label); }));
-
     for (const char* c : {"Traffic Stop", "Robbery in Progress", "Vehicle Pursuit", "Domestic Disturbance", "Shots Fired"})
-        g_callouts.items.push_back(nm::check(c, "Allow this callout type to be dispatched. (placeholder)", true,
+        g_callouts.items.push_back(nm::check(c, "Allow this callout type to be dispatched. (coming soon)", true,
                                              [](nm::Item& i) { note(i.label + (i.checked ? ": on" : ": off")); }));
 
-    g_main.items.push_back(nm::check("On Duty", "Start or end your shift. (placeholder)", false,
-                                     [](nm::Item& i) { note(i.checked ? "You are on duty" : "You are off duty"); }));
-    g_main.items.push_back(nm::list("Agency", "Which department you patrol for.", {"LSPD", "Sheriff", "State Police"}, 0,
-                                    [](nm::Item& i) { note("Agency: " + i.opts[static_cast<size_t>(i.sel)]); }));
-    g_main.items.push_back(nm::list("Start Location", "Where each shift begins.", {"Station", "Apartment", "Last Position"}));
+    std::vector<std::string> names;
+    for (const duty::Station& s : duty::stations()) names.push_back(std::string(s.place) + " - " + s.short_);
+
+    g_main.items.push_back(nm::check("On Duty", "Teleports you to the chosen station in uniform. Untick to go off duty.", false,
+                                     [](nm::Item& i) {
+                                         g_pending = i.checked ? Pending::OnDuty : Pending::OffDuty;
+                                         nm::close();
+                                     }));
+    g_main.items.push_back(nm::list("Station", duty::stations()[0].agency, names, 0, [](nm::Item& i) {
+        g_station = i.sel;
+        i.desc = duty::stations()[static_cast<size_t>(i.sel)].agency;
+    }));
     g_main.items.push_back(nm::submenu("Callouts", "Choose which callouts can come in.", &g_callouts));
-    g_main.items.push_back(nm::submenu("Voice Selector", "Pick the officer voice.", &g_voices));
-    g_main.items.push_back(nm::button("Request Backup", "Call nearby units to your position. (placeholder)",
-                                      [](nm::Item&) { note("Backup requested (not implemented yet)"); }));
+    g_main.items.push_back(nm::button("Request Backup", "Call nearby units to your position. (coming soon)",
+                                      [](nm::Item&) { note("Backup isn't in yet"); }));
+    g_main.items.push_back(nm::button("Save Position (dev)", "Writes where you stand to LeonidaFR-positions.txt, to fix station spawns.",
+                                      [](nm::Item&) { g_pending = Pending::SavePos; }));
+}
+
+static void runPending() {
+    const Pending p = g_pending;
+    g_pending = Pending::None;
+    switch (p) {
+        case Pending::OnDuty:
+            if (!duty::goOnDuty(g_station)) g_main.items[0].checked = false;
+            break;
+        case Pending::OffDuty: duty::goOffDuty(); break;
+        case Pending::SavePos: duty::savePosition(); break;
+        default: break;
+    }
 }
 
 static void scriptMain() {
     buildMenus();
-    nm::init("LSPDFR");
+    nm::init("Leonida", "FIRST RESPONSE");
+    duty::log("Leonida First Response loaded");
     for (;;) {
         nm::tick(&g_main);
+        if (g_pending != Pending::None) runPending();
         WAIT(0);
     }
 }

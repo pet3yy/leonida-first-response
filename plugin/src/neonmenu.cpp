@@ -37,7 +37,7 @@ float g_fade = 0.f, g_hl = 0.f;
 DWORD g_q[32];
 int g_qn = 0;
 int g_fTitle = 2, g_fBold = 2, g_fBody = 3;
-std::string g_title = "LSPDFR";
+std::string g_title = "Leonida", g_tagline = "FIRST RESPONSE";
 float g_ar = 16.f / 9.f, g_ox = 0.f, g_oy = 0.07f;
 int g_frame = 0;
 
@@ -147,7 +147,7 @@ void banner() {
     T(g_title, 0.022f - 0.0016f, 0.016f + 0.0016f, 0.052f, kCyan, 230.f, 0, g_fTitle);
     T(g_title, 0.022f + 0.0016f, 0.016f - 0.0016f, 0.052f, kPink, 230.f, 0, g_fTitle);
     T(g_title, 0.022f, 0.016f, 0.052f, kWhite, 255.f, 0, g_fTitle);
-    T("VICE CITY PATROL", 0.024f, horizon + 0.004f, 0.016f, kCyan, 255.f, 0, g_fBold);
+    T(g_tagline, 0.024f, horizon + 0.004f, 0.016f, kCyan, 255.f, 0, g_fBold);
     R(0, kBan - 0.0022f, kW, 0.0022f, kPink);
 }
 
@@ -330,12 +330,15 @@ void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
 
 }  // namespace
 
-void init(const char* bannerTitle) {
+void init(const char* bannerTitle, const char* tagline) {
     g_title = bannerTitle;
+    g_tagline = tagline;
     int f = createFont("Segoe Script", 700, TRUE);
     g_fTitle = f >= 0 ? f : 2;
     keyboardHandlerRegister(onKey);
 }
+
+void close() { g_open = false; }
 
 void shutdown() { keyboardHandlerUnregister(onKey); }
 

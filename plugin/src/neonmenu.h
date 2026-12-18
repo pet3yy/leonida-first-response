@@ -45,7 +45,9 @@ inline Item submenu(const char* label, const char* desc, Menu* m) {
 }
 
 // From the script thread, once.
-void init(const char* bannerTitle);
+void init(const char* bannerTitle, const char* tagline);
+// Closes the menu (it fades out). Any time on the script thread.
+void close();
 // From DllMain on detach.
 void shutdown();
 // Every frame from the script loop: reads input, draws. Pass the root menu.
