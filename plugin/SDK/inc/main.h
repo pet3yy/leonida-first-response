@@ -317,15 +317,6 @@ VH_API int hudPrompt(const char* text);
 VH_API BOOL hudPromptPressed(int handle);
 VH_API BOOL hudPromptShown(int handle);
 VH_API void hudPromptDelete(int handle);
-// Text labels: the text the game shows for a label, by the label's 32-bit hash. textLabelSet gives it TEXT (UTF-8, up to
-// 511 bytes) wherever the game shows that label, its own labels included, and can change it while it shows; FALSE when
-// the text is too long, 256 labels are set already, or this game build's text lookup wasn't found (getHookFeature).
-// textLabelClear gives the game's own text back. A plugin's labels are cleared when it is reloaded. textLabelGet copies
-// the text the game would show for LABEL now (a plugin's or the game's own) into OUT, and returns its length, 0 for a
-// label the game doesn't have. Any thread; newer than 0.15.0 (look them up with GetProcAddress).
-VH_API BOOL textLabelSet(uint32_t label, const char* text);
-VH_API void textLabelClear(uint32_t label);
-VH_API int textLabelGet(uint32_t label, char* out, int cap);
 // ---- Outfits, time-cycle and money ---------------------------------------
 // Since ViceHook 0.14.0 (GetProcAddress for older ones). Script thread only: from a script fiber.
 // A copy of what PED wears now, kept by the game until outfitRelease: an outfit id, or 0 when the game gave none.
