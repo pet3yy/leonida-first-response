@@ -1,0 +1,5 @@
+build/
+dist/
+vault/.obsidian/workspace*.json
+vault/.obsidian/cache
+*.user
