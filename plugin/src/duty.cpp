@@ -2,6 +2,7 @@
 
 #include "hash64.h"
 #include "natives.h"
+#include "traffic.h"
 #include "uniform.h"
 
 #include <algorithm>
@@ -211,14 +212,8 @@ void unlock(Vehicle v) {
 
 // Every police car near the player; the game may lock them again, so it is repeated.
 void unlockPoliceCars() {
-    static std::vector<Entity> cars(1024);
-    const int n = worldGetAll(VH_WORLD_VEHICLES, cars.data(), static_cast<int>(cars.size()));
-    const Vector3 at = ENTITY::GET_ENTITY_COORDS(me(), FALSE);
-    for (int i = 0; i < n && i < static_cast<int>(cars.size()); ++i) {
-        const Vehicle v = cars[static_cast<size_t>(i)];
-        const Vector3 c = ENTITY::GET_ENTITY_COORDS(v, FALSE);
-        if (std::hypot(c.x - at.x, c.y - at.y) < 30.f && (v == g_car || isLawVehicle(v))) unlock(v);
-    }
+    for (const Vehicle& v : traffic::vehicles(30.f))
+        if (v == g_car || isLawVehicle(v)) unlock(v);
 }
 
 }  // namespace
@@ -298,14 +293,8 @@ void policeOff() {
     }
 
     releaseCops(120.f);
-    static std::vector<Entity> peds(1024);
-    const int n = worldGetAll(VH_WORLD_PEDS, peds.data(), static_cast<int>(peds.size()));
-    const Vector3 at = ENTITY::GET_ENTITY_COORDS(p, FALSE);
-    for (int i = 0; i < n && i < static_cast<int>(peds.size()); ++i) {
-        const Ped cop = peds[static_cast<size_t>(i)];
+    for (const Ped& cop : traffic::people(80.f)) {
         if (cop == p || PED::GET_PED_RELATIONSHIP_GROUP_HASH(cop) != kCops) continue;
-        const Vector3 c = ENTITY::GET_ENTITY_COORDS(cop, FALSE);
-        if (std::hypot(c.x - at.x, c.y - at.y) > 80.f) continue;
         bool known = false;
         for (const Ped& k : g_calmed) known = known || k == cop;
         if (!known) {

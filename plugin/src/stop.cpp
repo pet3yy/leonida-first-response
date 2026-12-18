@@ -8,6 +8,7 @@
 #include "neonmenu.h"
 #include "person.h"
 #include "pointer.h"
+#include "traffic.h"
 #include "uniform.h"
 
 #include <cmath>
@@ -119,18 +120,16 @@ void finish(const char* why) {
 
 // The car straight ahead, going our way, with someone to stop in it. WHY: logs what was wrong with each car near.
 Vehicle findTarget(bool why) {
-    static std::vector<Entity> all(1024);
     const Vehicle mine = PED::GET_VEHICLE_PED_IS_USING(me(), FALSE);
     // Forward from two points, as the spot beside the patrol car is found, which works in game.
     const Vector3 my = at(mine), nose = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(mine, v3(0.f, 1.f, 0.f));
     const float dx = nose.x - my.x, dy = nose.y - my.y;
-    const int n = worldGetAll(VH_WORLD_VEHICLES, all.data(), static_cast<int>(all.size()));
+    const std::vector<Vehicle> cars = traffic::vehicles(50.f);
     Vehicle best;
     float bestAt = 1e6f;
     int logged = 0;
-    if (why) duty::log("stop: looking ahead (%.2f %.2f) among %d cars", dx, dy, n);
-    for (int i = 0; i < n && i < static_cast<int>(all.size()); ++i) {
-        const Vehicle v = all[static_cast<size_t>(i)];
+    if (why) duty::log("stop: looking ahead (%.2f %.2f) among %d cars", dx, dy, static_cast<int>(cars.size()));
+    for (const Vehicle& v : cars) {
         if (v == mine) continue;
         const Vector3 p = at(v);
         const float ex = p.x - my.x, ey = p.y - my.y, ahead = ex * dx + ey * dy, side = std::fabs(ex * dy - ey * dx);
