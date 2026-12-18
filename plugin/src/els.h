@@ -3,6 +3,7 @@
 //   G tap: siren on / off (on puts you in stage 3)      G held: siren burst
 // The siren changes its type by itself while it sounds. The game's own horn button works as the siren key too.
 #pragma once
+#include "main.h"
 
 namespace els {
 
@@ -20,5 +21,8 @@ int stage();
 // The light pattern (1-5) of a stage (1-3), remembered in LeonidaFR.ini.
 int pattern(int stage);
 void setPattern(int stage, int pattern);
+
+// Sets off another police car's siren and lights. Three steps, a third of a second apart: STEP 0, 1, 2.
+void soundOn(Vehicle v, int step);
 
 }  // namespace els

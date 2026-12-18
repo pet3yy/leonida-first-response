@@ -40,7 +40,9 @@ Vehicle patrolCar();
 bool goOnDuty(int station, int car, int uniformKind);
 void goOffDuty();
 // A car with the force's kit, markings and light set; the caller owns it. FALSE: none came.
-bool spawnPoliceCar(const PatrolCar& c, Vector3 spot, float heading, Vehicle* car);
+// FINISH false: doesn't wait for the kit; dressPoliceCar has to put the markings on a moment later.
+bool spawnPoliceCar(const PatrolCar& c, Vector3 spot, float heading, Vehicle* car, bool finish = true);
+void dressPoliceCar(Vehicle v, const PatrolCar& c);
 // Every frame from the script loop: keeps the real police off the player, and police cars unlocked, while on duty.
 void tick();
 // Once, before the loop: undoes a wanted level limit left by a plugin reload in the middle of a shift.

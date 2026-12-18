@@ -168,6 +168,12 @@ void init() {
 }
 void shutdown() { keyboardHandlerUnregister(onKey); }
 
+void soundOn(Vehicle v, int step) {
+    if (step == 0) setSirenState(v, 0), VEHICLE::SET_VEHICLE_HAS_MUTED_SIRENS(v, FALSE);
+    else if (step == 1) VEHICLE::_0x1B9107B9A2DDFF65(v, TRUE);
+    else setSirenState(v, g_pattern[kStages - 1]);
+}
+
 bool driving() { return g_driving; }
 int stage() { return g_stage; }
 int pattern(int s) { return g_pattern[s - 1]; }

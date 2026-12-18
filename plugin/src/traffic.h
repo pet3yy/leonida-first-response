@@ -6,7 +6,7 @@
 
 namespace traffic {
 
-constexpr float kVehicleRange = 60.f, kOfficerRange = 80.f;  // metres from the player
+constexpr float kVehicleRange = 60.f, kOfficerRange = 80.f, kPeopleRange = 60.f;  // metres
 
 // Once, when the plugin starts.
 void init();
@@ -16,5 +16,7 @@ void tick();
 // As of the last finished look, at most about a second ago; an entity may be gone since. Empty right after the first call.
 const std::vector<Vehicle>& vehicles();
 const std::vector<Ped>& officers();
+// Everyone within kPeopleRange of AROUND, officers and the player too, dead or alive.
+const std::vector<Ped>& people(Vector3 around);
 
 }  // namespace traffic

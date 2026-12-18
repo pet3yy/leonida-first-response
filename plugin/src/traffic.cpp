@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 // ViceHook's worldGetAll reads a whole entity pool at once and gives up when any of it is unreadable. Under VODKA it
 // always is (Dec 18; the empty slots have no memory behind them, it seems). So the pool is walked here slot by slot.
@@ -37,6 +38,18 @@ bool handleOf(HandleOf fn, uint64_t entity, Entity* out) {
     return true;
 }
 
+// ViceHook's memRead asks Windows about the memory before every read, and Windows walks the whole block it is in: 30 ms
+// for 512 MB, measured. Three of those a frame were this mod's 20 ms. A copy that survives a bad address is enough.
+bool copy(uint64_t from, void* to, size_t n) {
+    if (from < 0x10000) return false;
+    __try {
+        memcpy(to, reinterpret_cast<const void*>(from), n);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 constexpr Hash kCops = 0xA49E591C;  // joaat("COP"), the police's relationship group
 constexpr double kSliceMs = 0.15;   // the most a frame pays for looking around
 
@@ -55,6 +68,8 @@ struct Scan {
 };
 Scan g_vehicles{"vehicles", "48 8B 0D ? ? ? ? 4C 89 C7 89 D0 25 FF FF 01 00 4C 8B 41 28 45 8B", 3, kVehicleRange, 200};
 Scan g_officers{"officers", "48 83 EC 28 E8 ? ? ? ? 48 8B 0D ? ? ? ? 2B 41 10 89 C1 C1 F9 1F", 12, kOfficerRange, 1000};
+Scan g_people{"people", g_officers.pattern, g_officers.disp, kPeopleRange, 1000};
+Vector3 g_peopleAt;  // the middle of where people are looked for
 uint8_t* g_handle = nullptr;
 
 double nowMs() {
@@ -73,7 +88,7 @@ uint8_t* only(const char* pattern) {
 
 bool readPool(const Scan& s, Pool* p) {
     uint64_t header = 0;
-    return s.pool && g_handle && memRead(s.pool, &header, 8) && memRead(reinterpret_cast<void*>(header), p, sizeof(*p)) && p->storage >= 0x10000 &&
+    return s.pool && g_handle && copy(reinterpret_cast<uint64_t>(s.pool), &header, 8) && copy(header, p, sizeof(*p)) && p->storage >= 0x10000 &&
            p->stride >= 0x40 && p->stride <= 0x4000 && p->capacity && p->capacity <= 65536 && p->mask;
 }
 
@@ -83,7 +98,7 @@ void fromGame(std::vector<Entity>* out) {
     alignas(16) uint64_t list[2] = {};
     PED::GET_PED_NEARBY_VEHICLES(PLAYER::PLAYER_PED_ID(), reinterpret_cast<Any>(list));
     uint64_t cells[128] = {};
-    if (!memRead(reinterpret_cast<void*>(list[0]), cells, sizeof(cells))) return;
+    if (!copy(list[0], cells, sizeof(cells))) return;
     for (size_t i = 0; i + 1 < 128; ++i) {
         Entity e;
         e.a = cells[i], e.b = cells[i + 1];
@@ -107,7 +122,7 @@ void step(Scan& s, Vector3 my, double until) {
     bool read = readPool(s, &p);
     if (read) {
         s.flags.resize(p.capacity);  // read again every frame: a slot may have been emptied since the last one
-        read = memRead(reinterpret_cast<void*>(p.slots), s.flags.data(), s.flags.size() * 4) != FALSE;
+        read = copy(p.slots, s.flags.data(), s.flags.size() * 4);
     }
     if (read) {
         int done = 0;  // always a few, so that a slow frame still gets somewhere
@@ -117,7 +132,7 @@ void step(Scan& s, Vector3 my, double until) {
             ++s.used;
             Entity e;
             if (!handleOf(reinterpret_cast<HandleOf>(g_handle), p.storage + static_cast<uint64_t>(s.slot) * p.stride, &e) || !usable(e)) continue;
-            if (close(e) && (vehicles || PED::GET_PED_RELATIONSHIP_GROUP_HASH(e) == kCops)) s.found.push_back(e);
+            if (close(e) && (&s != &g_officers || PED::GET_PED_RELATIONSHIP_GROUP_HASH(e) == kCops)) s.found.push_back(e);
         }
     } else if (vehicles) {
         std::vector<Entity> all;
@@ -136,7 +151,7 @@ void step(Scan& s, Vector3 my, double until) {
 }  // namespace
 
 void init() {
-    for (Scan* s : {&g_vehicles, &g_officers}) {
+    for (Scan* s : {&g_vehicles, &g_officers, &g_people}) {
         uint8_t* at = only(s->pattern);
         int32_t d = 0;
         if (at && memRead(at + s->disp, &d, 4)) s->pool = at + s->disp + 4 + d;
@@ -146,17 +161,19 @@ void init() {
 }
 
 void tick() {
-    const ULONGLONG now = GetTickCount64();
-    if (now - g_vehicles.askedAt > 2000 && now - g_officers.askedAt > 2000) return;
     const Vector3 my = ENTITY::GET_ENTITY_COORDS(PLAYER::PLAYER_PED_ID(), FALSE);
     const double until = nowMs() + kSliceMs;
-    static bool turn = false;  // who goes first, so that neither starves the other
-    turn = !turn;
-    step(turn ? g_vehicles : g_officers, my, until);
-    if (nowMs() < until) step(turn ? g_officers : g_vehicles, my, until);
+    Scan* const all[] = {&g_vehicles, &g_officers, &g_people};
+    static int turn = 0;  // who goes first, so that none starves the others
+    turn = (turn + 1) % 3;
+    for (int i = 0; i < 3 && (i == 0 || nowMs() < until); ++i) {
+        Scan& s = *all[(turn + i) % 3];
+        step(s, &s == &g_people ? g_peopleAt : my, until);
+    }
 }
 
 const std::vector<Vehicle>& vehicles() { return g_vehicles.askedAt = GetTickCount64(), g_vehicles.ready; }
+const std::vector<Ped>& people(Vector3 around) { return g_people.askedAt = GetTickCount64(), g_peopleAt = around, g_people.ready; }
 const std::vector<Ped>& officers() { return g_officers.askedAt = GetTickCount64(), g_officers.ready; }
 
 }  // namespace traffic

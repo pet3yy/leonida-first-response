@@ -78,6 +78,12 @@ int main(int, char** a) {
         hud::card("DISPATCH: NAME CHECK", {{"Name", "Marisol Quintero"}, {"Born", "14 Mar 1988"}, {"Licence", "SUSPENDED", true}, {"Warrants", "Burglary", true}});
         hud::tick(GetTickCount64());
     }
+    if (scene == "callout") {
+        hud::card("CALLOUT: ACTIVE SHOOTER", {{"Place", "Vice City Shopping Plaza"}, {"District", "Crosstown"}, {"Distance", "0.9 km"}, {"Response", "CODE 3", true}});
+        hud::say("DISPATCH", "All units, active shooter at Vice City Shopping Plaza, Crosstown.");
+        hud::prompt("Y", "ACCEPT CALLOUT"), hud::guide("SELECTED CAR", -0.4f, 23.f), hud::elsPanel({3, true, false, 1}, 0);
+        hud::tick(GetTickCount64());
+    }
     CLSID png;
     CLSIDFromString(L"{557CF406-1A04-11D3-9A73-0000F81EF32E}", &png);
     return bmp.Save(wide(a[4]).c_str(), &png) == Ok ? 0 : 1;

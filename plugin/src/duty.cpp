@@ -172,9 +172,11 @@ std::vector<uint32_t> partsOf(Vehicle v) {
     return list;
 }
 
+void putKit(Vehicle v, uint32_t preset) { vh::invoke<void>(0x6641A3E95C5A9BCFull, v, static_cast<uint64_t>(preset)); }
+
 bool makePolice(Vehicle v, uint32_t preset) {
     const std::vector<uint32_t> before = partsOf(v);
-    vh::invoke<void>(0x6641A3E95C5A9BCFull, v, static_cast<uint64_t>(preset));
+    putKit(v, preset);
     for (const ULONGLONG end = GetTickCount64() + 1000; GetTickCount64() < end;) {  // the parts are swapped over some frames
         WAIT(0);
         if (partsOf(v) != before) return true;
@@ -223,7 +225,7 @@ void unlockPoliceCars() {
 
 }  // namespace
 
-bool spawnPoliceCar(const PatrolCar& c, Vector3 spot, float heading, Vehicle* car) {
+bool spawnPoliceCar(const PatrolCar& c, Vector3 spot, float heading, Vehicle* car, bool finish) {
     if (!spawnVehicle(vm::name64(c.model), v3(spot.x, spot.y, spot.z + 0.5f), heading, car)) {
         log("car: the game refused %s (ViceHook.log says why)", c.model);
         *car = Vehicle{};
@@ -231,12 +233,19 @@ bool spawnPoliceCar(const PatrolCar& c, Vector3 spot, float heading, Vehicle* ca
     }
     ENTITY::SET_ENTITY_AS_MISSION_ENTITY(*car, TRUE, TRUE);  // the game must not clear it away mid-shift
     VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY(*car, FALSE, 0, FALSE);
+    if (!finish) return putKit(*car, c.preset), unlock(*car), true;
     const bool police = makePolice(*car, c.preset);
     if (!police) showNotification("The car's police kit didn't go on (see LeonidaFR.log)");
     else if (!makeAgency(*car, c)) showNotification("The car may carry another agency's markings (see LeonidaFR.log)");
     unlock(*car);
     log("car: %s, police kit %s, counts as police: %d", c.name, police ? "on" : "NOT on", isLawVehicle(*car));
     return true;
+}
+
+void dressPoliceCar(Vehicle v, const PatrolCar& c) {
+    const std::vector<uint32_t> parts = partsOf(v);
+    for (const uint32_t part : {c.livery, c.lights})
+        if (part && std::find(parts.begin(), parts.end(), part) == parts.end()) addVehiclePart(v, part);
 }
 
 namespace {

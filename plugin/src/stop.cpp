@@ -1,5 +1,7 @@
 #include "stop.h"
 
+#include "aim.h"
+#include "callout.h"
 #include "duty.h"
 #include "els.h"
 #include "hash64.h"
@@ -10,6 +12,7 @@
 #include "pointer.h"
 #include "traffic.h"
 #include "uniform.h"
+#include "world.h"
 
 #include <cmath>
 #include <vector>
@@ -17,7 +20,8 @@
 namespace stop {
 namespace {
 
-constexpr int kNormalDriving = 786603;  // GTA V's "drive normally" flags; unconfirmed for this game
+using namespace world;
+
 constexpr float kLetGoAt = 150.f;       // further away than this the officer has given up on the stop
 
 enum class Phase {
@@ -32,11 +36,18 @@ enum class Do { None, Licence, Where, RunName, RunPlate, Out, Back, SearchThem, 
 
 Phase g_phase = Phase::None;
 ULONGLONG g_since = 0;  // the phase's start
-Vehicle g_target;       // the car that would be pulled over now
+Vehicle g_target;       // the car looked at, which E would pull over
 Ped g_driver;
 Vehicle g_car;
 int g_marker = 0;
-Vector3 g_pullTo;
+
+// Where the car is to stop: SPOT at the kerb, then a few metres on along DIR so that it ends up straight.
+struct {
+    Vector3 spot, dir;
+    bool along;  // past the spot, straightening up
+    int tries;
+    ULONGLONG at, movedAt;
+} g_kerb;
 Person g_person;
 Known g_known;
 bool g_askedLicence = false, g_out = false, g_cuffed = false;
@@ -61,31 +72,7 @@ struct Transport {
     ULONGLONG since = 0;
 } g_unit;
 
-Ped me() { return PLAYER::PLAYER_PED_ID(); }
-Vector3 v3(float x, float y, float z) { Vector3 v; v.x = x, v.y = y, v.z = z; return v; }
-Vector3 at(Entity e) { return ENTITY::GET_ENTITY_COORDS(e, FALSE); }
-bool there(Entity e) { return e.valid() && ENTITY::DOES_ENTITY_EXIST(e); }
-float apart(Entity a, Entity b) { const Vector3 p = at(a), q = at(b); return std::hypot(p.x - q.x, p.y - q.y); }
-bool seatedIn(Ped p, Vehicle v) { return PED::IS_PED_IN_VEHICLE(p, v, FALSE, FALSE, FALSE) != FALSE; }
-bool onFoot() { return !PED::IS_PED_IN_ANY_VEHICLE(me(), FALSE, FALSE, FALSE); }
-void keep(Entity e) { ENTITY::SET_ENTITY_AS_MISSION_ENTITY(e, TRUE, TRUE); }
-void letGo(Entity& e) {
-    if (there(e)) ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<Any>(&e));
-    e = Entity{};
-}
-void remove(Entity& e) {
-    if (there(e)) keep(e), ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&e));
-    e = Entity{};
-}
-// The ped only does what it is told: no fleeing from the police car, no wandering off.
-void obey(Ped p, bool on) {
-    PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(p, on);
-    PED::SET_PED_KEEP_TASK(p, on);
-}
 void halt(Vehicle v) { VEHICLE::BRING_VEHICLE_TO_HALT(v, 8.f, 5, FALSE, FALSE), g_lastHalt = GetTickCount64(); }
-void drive(Ped driver, Vehicle v, Vector3 to, float speed) {
-    TASK::TASK_VEHICLE_DRIVE_TO_COORD(driver, v, to, speed, 1, 0, kNormalDriving, 3.f, -1.f);
-}
 
 void phase(Phase p, const char* why) {
     static const char* const kNames[] = {"none", "pulling over", "stopped", "to my car", "custody", "leaving"};
@@ -118,52 +105,123 @@ void finish(const char* why) {
     phase(Phase::None, why);
 }
 
-// The car straight ahead, going our way, with someone to stop in it. WHY: logs what was wrong with each car near.
+// The car in the middle of the player's view, whichever way it goes. WHY: logs what was wrong with each car near.
 Vehicle findTarget(bool why) {
+    constexpr float kReach = 70.f;
     const Vehicle mine = PED::GET_VEHICLE_PED_IS_USING(me(), FALSE);
-    // Forward from two points, as the spot beside the patrol car is found, which works in game.
-    const Vector3 my = at(mine), nose = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(mine, v3(0.f, 1.f, 0.f));
-    const float dx = nose.x - my.x, dy = nose.y - my.y;
+    const Vector3 eye = CAM::GET_GAMEPLAY_CAM_COORD(), my = at(mine);
+    const float yaw = CAM::GET_GAMEPLAY_CAM_ROT(2).z;
     const std::vector<Vehicle>& cars = traffic::vehicles();
     Vehicle best;
-    float bestAt = 1e6f;
+    float bestOff = 1e6f;
     int logged = 0;
-    if (why) duty::log("stop: looking ahead (%.2f %.2f) among %d cars", dx, dy, static_cast<int>(cars.size()));
+    if (why) duty::log("stop: looking %.2f rad among %d cars", yaw, static_cast<int>(cars.size()));
     for (const Vehicle& v : cars) {
         if (v == mine || !there(v)) continue;
         const Vector3 p = at(v);
-        const float ex = p.x - my.x, ey = p.y - my.y, ahead = ex * dx + ey * dy, side = std::fabs(ex * dy - ey * dx);
-        if (ahead < 2.f || ahead > 45.f || side > 25.f || std::fabs(p.z - my.z) > 6.f) continue;
-        const Vector3 front = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(v, v3(0.f, 1.f, 0.f));
-        const float same = (front.x - p.x) * dx + (front.y - p.y) * dy;
+        const float off = aim::off(p.x - eye.x, p.y - eye.y, yaw, kReach);
+        if (off < 0.f || std::fabs(p.z - my.z) > 8.f) continue;
         const Ped driver = VEHICLE::GET_PED_IN_VEHICLE_SEAT(v, -1);
-        const char* wrong = side > 3.5f + 0.15f * ahead                 ? "too far to the side"  // wider with distance, for bends
-                            : same < 0.4f                               ? "going another way"
-                            : !there(driver) || driver == me()          ? "no driver"
-                            : PED::IS_PED_DEAD_OR_DYING(driver, TRUE)   ? "driver dead"
-                            : duty::isLawVehicle(v)                     ? "police car"
-                                                                        : nullptr;
-        if (why && logged < 12) ++logged, duty::log("stop:   %.0f m ahead, %.1f m aside, direction %.2f: %s", ahead, side, same, wrong ? wrong : "can be stopped");
-        if (!wrong && ahead + 2.f * side < bestAt) best = v, bestAt = ahead + 2.f * side;
+        const char* wrong = !there(driver) || driver == me() ? "no driver" : down(driver) ? "driver dead" : duty::isLawVehicle(v) ? "police car" : nullptr;
+        if (why && logged < 12) ++logged, duty::log("stop:   %.0f m away, %.3f off the middle: %s", apart(p, my), off, wrong ? wrong : "can be stopped");
+        if (!wrong && off < bestOff) best = v, bestOff = off;
     }
     return best;
+}
+
+// The car looked at now, shown on the minimap while it is.
+void target(Vehicle v) {
+    if (v == g_target) return;
+    dropMarker();
+    g_target = v;
+    if (there(v)) g_marker = mapMarkerAddForEntity(v, VH_MARKER_OBJECTIVE);
+}
+
+// The kerb on the right of the car, AHEAD metres on. The game's own answers first; each is checked, since none of them
+// had been tried in this game.
+const char* findKerb(float ahead) {
+    const Vector3 p = at(g_car), n = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(g_car, v3(0.f, 1.f, 0.f));
+    const float l = std::hypot(n.x - p.x, n.y - p.y), fx = (n.x - p.x) / l, fy = (n.y - p.y) / l;
+    const auto point = [&](float on, float right) { return v3(p.x + fx * on + fy * right, p.y + fy * on - fx * right, p.z); };
+    const auto good = [&](Vector3 q) {
+        const float dx = q.x - p.x, dy = q.y - p.y, on = dx * fx + dy * fy, right = dx * fy - dy * fx;
+        return on > 6.f && on < ahead + 25.f && right > -0.5f && right < 14.f && std::fabs(q.z - p.z) < 6.f;
+    };
+    g_kerb.dir = v3(fx, fy, 0.f);
+
+    alignas(16) Vector3 found{};
+    alignas(16) float heading[4] = {};
+    if (_UNNAMED::_0xDDEDEFC91E014B73(point(ahead, 0.f), std::atan2(-fx, fy), reinterpret_cast<Any>(&found), reinterpret_cast<Any>(heading)) && good(found)) {
+        const float hx = -std::sin(heading[0]), hy = std::cos(heading[0]);
+        if (hx * fx + hy * fy > 0.6f) g_kerb.dir = v3(hx, hy, 0.f);  // the road's own direction: right in a bend too
+        return g_kerb.spot = found, "side of the road, by heading";
+    }
+    for (const int side : {0, 1}) {
+        found = Vector3{};
+        if (PATHFIND::GET_POSITION_BY_SIDE_OF_ROAD(point(ahead, 0.f), side, reinterpret_cast<Any>(&found)) && good(found)) return g_kerb.spot = found, "side of the road";
+    }
+    float edge = 0.f;
+    for (float r = 0.f; r <= 12.f && PATHFIND::IS_POINT_ON_ROAD(point(ahead, r), g_car); r += 0.5f) edge = r;
+    if (edge > 0.f && edge < 12.f) return g_kerb.spot = point(ahead, edge > 1.2f ? edge - 1.2f : 0.f), "edge of the road, felt for";
+    return g_kerb.spot = point(ahead, 3.4f), "a guess";
+}
+
+void toKerb(float ahead) {
+    const char* how = findKerb(ahead);
+    const ULONGLONG now = GetTickCount64();
+    g_kerb.along = false, g_kerb.at = g_kerb.movedAt = now;
+    const Vector3 p = at(g_car), d = g_kerb.dir, s = g_kerb.spot;
+    duty::log("stop: kerb %.1f m on, %.1f m to the right (%s), try %d", (s.x - p.x) * d.x + (s.y - p.y) * d.y, (s.x - p.x) * d.y - (s.y - p.y) * d.x, how, g_kerb.tries + 1);
+    if (g_kerb.tries == 2) TASK::TASK_VEHICLE_PARK(g_driver, g_car, s, std::atan2(-d.x, d.y), 3, 20.f, TRUE);  // 3: pull over, in GTA V
+    else drive(g_driver, g_car, s, 9.f, kNoRedLights, 1.5f, 80.f);
 }
 
 void begin(Vehicle v) {
     g_car = v, g_driver = VEHICLE::GET_PED_IN_VEHICLE_SEAT(v, -1);
     if (!there(g_driver)) return;
+    g_target = Vehicle{};  // its marker stays on as the stop's
     keep(g_car), keep(g_driver), obey(g_driver, true);
     g_person = makePerson(PED::IS_PED_MALE(g_driver) != FALSE, g_rng);
     g_known = {};
-    g_marker = mapMarkerAddForEntity(g_car, VH_MARKER_OBJECTIVE);
-    // To the right and ahead. shortcut: along the car's own direction, so a bend skews it; road data would fix that.
-    const float speed = ENTITY::GET_ENTITY_SPEED(g_car), ahead = speed < 1.f ? 10.f : speed * 2.f < 12.f ? 12.f : speed * 2.f > 34.f ? 34.f : speed * 2.f;
-    g_pullTo = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(g_car, v3(3.2f, ahead, 0.f));
-    drive(g_driver, g_car, g_pullTo, 8.f);
+    const float speed = ENTITY::GET_ENTITY_SPEED(g_car), room = speed * 2.5f;
     VEHICLE::SET_VEHICLE_INDICATOR_LIGHTS(g_car, FALSE, TRUE);
     ++g_stops;
-    duty::log("stop: signalled at %.1f m/s, target %.0f m ahead; driver %s, trouble %d", speed, ahead, g_person.name.c_str(), g_person.trouble());
+    duty::log("stop: signalled at %.1f m/s; driver %s, trouble %d", speed, g_person.name.c_str(), g_person.trouble());
     phase(Phase::PullingOver, "signalled");
+    g_kerb.tries = 0;
+    toKerb(room < 22.f ? 22.f : room > 60.f ? 60.f : room);
+}
+
+void parked(const char* where) {
+    halt(g_car);
+    TASK::TASK_VEHICLE_TEMP_ACTION(g_driver, g_car, 1, 3000);  // brake; ends the driving task
+    VEHICLE::SET_VEHICLE_HANDBRAKE(g_car, TRUE);
+    VEHICLE::SET_VEHICLE_ENGINE_ON(g_car, FALSE, TRUE, TRUE);
+    g_outAt = GetTickCount64();
+    phase(Phase::Stopped, where);
+    showNotification("Walk up to the driver");
+}
+
+void tickPullingOver(ULONGLONG now, ULONGLONG passed) {
+    constexpr float kOn = 8.f;  // how far past the spot it straightens up
+    const Vector3 p = at(g_car), s = g_kerb.spot, d = g_kerb.dir;
+    const float speed = ENTITY::GET_ENTITY_SPEED(g_car), on = (s.x - p.x) * d.x + (s.y - p.y) * d.y, right = (s.x - p.x) * d.y - (s.y - p.y) * d.x;
+    const bool atKerb = right < 0.9f;  // further right than asked is fine
+    pointer::mark(g_car, "PULLING OVER");
+    if (speed > 1.f) g_kerb.movedAt = now;
+    const bool stuck = now - g_kerb.movedAt > 3500;
+    if (!g_kerb.along && on < 4.f) {
+        g_kerb.along = true;
+        drive(g_driver, g_car, v3(s.x + d.x * kOn, s.y + d.y * kOn, s.z), 4.5f, kNoRedLights, 1.5f, 80.f);
+    }
+    if (atKerb && (stuck || (g_kerb.along && on < 2.5f - kOn))) {
+        duty::log("stop: %.1f m from the kerb line after %d ms", right, static_cast<int>(passed));
+        return parked("at the kerb");
+    }
+    if (!stuck && on > -kOn - 2.f && passed < 40000) return;
+    duty::log("stop: %s, still %.1f m from the kerb", stuck ? "stuck" : "drove past the spot", right);
+    if (++g_kerb.tries < 4 && passed < 40000) toKerb(16.f + speed * 1.5f);
+    else parked("NOT at the kerb");
 }
 
 void busy(Do what, ULONGLONG ms) { g_busy = what, g_busyUntil = GetTickCount64() + ms; }
@@ -193,13 +251,11 @@ Ped handOver() {
 bool callUnit() {
     if (g_unit.step != Transport::Step::None) return showNotification("A unit is already on its way"), false;
     const Vector3 from = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(g_car, v3(0.f, -90.f, 0.f));
-    alignas(16) Vector3 node{};
-    alignas(16) float heading[4] = {};
-    if (!PATHFIND::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING(from, reinterpret_cast<Any>(&node), reinterpret_cast<Any>(heading), 1, 3.f, FALSE) ||
-        std::hypot(node.x - from.x, node.y - from.y) > 80.f)
-        return duty::log("unit: no road near"), false;
+    Vector3 node;
+    float heading;
+    if (!road(from, 80.f, &node, &heading)) return duty::log("unit: no road near"), false;
     const std::string force = duty::stations()[static_cast<size_t>(duty::station())].code;
-    if (!duty::spawnPoliceCar(duty::patrolCars(duty::station())[0], node, heading[0], &g_unit.car)) return false;
+    if (!duty::spawnPoliceCar(duty::patrolCars(duty::station())[0], node, heading, &g_unit.car)) return false;
     if (!spawnPed(vm::name64("s_m_x_" + force + "_" + uniform::kinds(force)[0].suffix + "_00"), v3(node.x, node.y, node.z + 2.f), 0.f, &g_unit.officer)) {
         remove(g_unit.officer), remove(g_unit.car);
         return duty::log("unit: no officer"), false;
@@ -435,7 +491,7 @@ void tickStopped(ULONGLONG now) {
         if (g_phase == Phase::Stopped && nm::isOpen(&g_menu)) buildMenu(), nm::open(&g_menu);  // back to its first page
         return;
     }
-    if (nm::isOpen()) return;
+    if (nm::isOpen() || callout::offered()) return;
     if (!atDriver) return pointer::mark(g_out ? Entity(g_driver) : Entity(g_car), "TRAFFIC STOP");
     hud::prompt("E", g_out ? "TALK" : "TALK TO THE DRIVER");
     blockGameKey('E');
@@ -487,21 +543,21 @@ void tickPhase() {
     const ULONGLONG now = GetTickCount64(), passed = now - g_since;
     if (g_phase == Phase::None) {
         static ULONGLONG looked = 0;
-        if (!els::driving() || nm::isOpen()) return g_target = Vehicle{}, void();
+        if (!els::driving() || nm::isOpen() || callout::offered()) return target({});
         blockGameKey('E');
         if (els::stage() == 0) {
-            g_target = Vehicle{};
+            target({});
             if (g_ePressed) showNotification("Lights on first: tap Q");
             return;
         }
-        if (g_ePressed || now - looked > 250) looked = now, g_target = findTarget(g_ePressed);
+        if (g_ePressed || now - looked > 150) looked = now, target(findTarget(g_ePressed));
         if (!there(g_target)) {
             static ULONGLONG told = 0;
-            if (g_ePressed && now - told > 4000) told = now, showNotification("No car ahead to pull over. Get behind one.");
+            if (g_ePressed && now - told > 4000) told = now, showNotification("Look at the car you want to stop, then press E");
             return;
         }
-        pointer::mark(g_target, "CAR AHEAD");
-        hud::prompt("E", "PULL OVER");
+        pointer::mark(g_target, "SELECTED CAR");
+        hud::prompt("E", "PULL OVER THIS CAR");
         if (g_ePressed) begin(g_target);
         return;
     }
@@ -509,23 +565,7 @@ void tickPhase() {
     if (g_phase != Phase::Custody && g_phase != Phase::ToMyCar && (!there(g_car) || apart(me(), g_car) > kLetGoAt)) return finish("left behind");
 
     switch (g_phase) {
-        case Phase::PullingOver: {
-            const float speed = ENTITY::GET_ENTITY_SPEED(g_car);
-            const Vector3 p = at(g_car);
-            pointer::mark(g_car, "PULLING OVER");
-            const bool arrived = std::hypot(p.x - g_pullTo.x, p.y - g_pullTo.y) < 5.f;
-            if (arrived || passed > 10000 || (passed > 3000 && speed < 0.5f)) {
-                halt(g_car);
-                TASK::TASK_VEHICLE_TEMP_ACTION(g_driver, g_car, 1, 3000);  // brake; ends the driving task
-                VEHICLE::SET_VEHICLE_HANDBRAKE(g_car, TRUE);
-                VEHICLE::SET_VEHICLE_ENGINE_ON(g_car, FALSE, TRUE, TRUE);
-                duty::log("stop: halted after %d ms, %.1f m from the spot, %.1f m/s", static_cast<int>(passed), std::hypot(p.x - g_pullTo.x, p.y - g_pullTo.y), speed);
-                g_outAt = now;
-                phase(Phase::Stopped, arrived ? "at the side" : "where they were");
-                showNotification("Walk up to the driver");
-            }
-            break;
-        }
+        case Phase::PullingOver: tickPullingOver(now, passed); break;
         case Phase::Stopped: tickStopped(now); break;
         case Phase::ToMyCar: {
             const Vehicle mine = duty::patrolCar();
@@ -563,6 +603,7 @@ void tick() {
 }
 
 void cancel() {
+    target({});
     if (g_phase != Phase::None) finish("off duty");
     if (g_unit.step != Transport::Step::None) unitGone();
 }
