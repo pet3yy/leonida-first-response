@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 namespace nm {
 namespace {
@@ -70,7 +71,7 @@ void L(float x1, float y1, float x2, float y2, float w, u32 rgb, float a = 255.f
 void T(const std::string& s, float x, float y, float size, u32 rgb, float a, int align, int font) {
     drawTextFont(s.c_str(), FX(x), FY(y), size, rgba(rgb, a), align, font);
 }
-float TW(const std::string& s, float size, int font) { return getTextWidthFont(s.c_str(), size, font) * g_ar; }
+float TW(const std::string& s, float size, int font) { return textWidth(s, size, font); }
 
 void tri(float x, float y, float s, bool right, u32 rgb, float a = 255.f) {
     const float d = right ? s : -s;
@@ -89,8 +90,11 @@ void slat(float y, float h, u32 rgb, float a) {
 }
 
 void windowMetrics() {
-    struct Ctx { int w = 0, h = 0; } c;
-    EnumWindows(
+    struct Ctx { int w = 0, h = 0; HWND wnd = nullptr; };
+    static Ctx c;
+    RECT known;
+    if (c.wnd && IsWindowVisible(c.wnd) && GetClientRect(c.wnd, &known) && known.bottom > 0) c.w = known.right, c.h = known.bottom;
+    else c = Ctx{}, EnumWindows(
         [](HWND wnd, LPARAM lp) -> BOOL {
             DWORD pid = 0;
             GetWindowThreadProcessId(wnd, &pid);
@@ -101,6 +105,7 @@ void windowMetrics() {
             if (static_cast<long long>(r.right) * r.bottom > static_cast<long long>(ctx->w) * ctx->h) {
                 ctx->w = r.right;
                 ctx->h = r.bottom;
+                ctx->wnd = wnd;
             }
             return TRUE;
         },
@@ -205,7 +210,7 @@ std::vector<std::string> wrap(const std::string& s, float maxW, float size) {
         p = q + 1;
     }
     if (!cur.empty()) out.push_back(cur);
-    if (out.size() > 2) out.resize(2);
+    if (out.size() > 3) out.resize(3);
     return out;
 }
 
@@ -215,16 +220,18 @@ void draw(float dt) {
     const int n = static_cast<int>(m->items.size());
     const int rows = std::min(n, kVis);
 
-    banner();
+    const float ban = m->compact ? 0.f : kBan;
+    if (!m->compact) banner();
+    else R(0, -0.0022f, kW, 0.0022f, kPink);
 
     // subtitle strip with the counter
-    R(0, kBan, kW, kSub, kNight, 240.f);
-    T(m->subtitle, 0.022f, kBan + (kSub - 0.021f * 1.2f) * 0.5f, 0.021f, kYellow, 255.f, 0, g_fBold);
+    R(0, ban, kW, kSub, kNight, 240.f);
+    T(m->subtitle, 0.022f, ban + (kSub - 0.021f * 1.2f) * 0.5f, 0.021f, kYellow, 255.f, 0, g_fBold);
     const std::string counter = std::to_string(n ? m->cur + 1 : 0) + " / " + std::to_string(n);
-    T(counter, kW - 0.020f, kBan + (kSub - 0.021f * 1.2f) * 0.5f, 0.021f, kCyan, 255.f, 2, g_fBold);
+    T(counter, kW - 0.020f, ban + (kSub - 0.021f * 1.2f) * 0.5f, 0.021f, kCyan, 255.f, 2, g_fBold);
 
     // rows: slats first, then the gliding highlight, then text
-    const float y0 = kBan + kSub;
+    const float y0 = ban + kSub;
     for (int i = 0; i < rows; ++i) slat(y0 + kRow * static_cast<float>(i) + 0.001f, kRow - 0.002f, i % 2 ? kPlum : 0x1B0F42, 225.f);
 
     const float target = static_cast<float>(m->cur - m->top);
@@ -254,11 +261,14 @@ void draw(float dt) {
 
     // scroll arrows strip
     const float yb = y0 + kRow * static_cast<float>(rows);
-    R(0, yb, kW, kArrowBar, kNight, 240.f);
-    if (m->top > 0) vtri(kW * 0.5f - 0.016f, yb + kArrowBar * 0.5f, 0.0075f, false, kPink);
-    if (m->top + kVis < n) vtri(kW * 0.5f + 0.016f, yb + kArrowBar * 0.5f, 0.0075f, true, kPink);
-    L(kW * 0.5f - 0.040f, yb + kArrowBar * 0.5f, kW * 0.5f - 0.026f, yb + kArrowBar * 0.5f, 0.0014f, kCyan, 120.f);
-    L(kW * 0.5f + 0.026f, yb + kArrowBar * 0.5f, kW * 0.5f + 0.040f, yb + kArrowBar * 0.5f, 0.0014f, kCyan, 120.f);
+    const float bar = m->compact && n <= kVis ? 0.f : kArrowBar;
+    if (bar > 0.f) {
+        R(0, yb, kW, kArrowBar, kNight, 240.f);
+        if (m->top > 0) vtri(kW * 0.5f - 0.016f, yb + kArrowBar * 0.5f, 0.0075f, false, kPink);
+        if (m->top + kVis < n) vtri(kW * 0.5f + 0.016f, yb + kArrowBar * 0.5f, 0.0075f, true, kPink);
+        L(kW * 0.5f - 0.040f, yb + kArrowBar * 0.5f, kW * 0.5f - 0.026f, yb + kArrowBar * 0.5f, 0.0014f, kCyan, 120.f);
+        L(kW * 0.5f + 0.026f, yb + kArrowBar * 0.5f, kW * 0.5f + 0.040f, yb + kArrowBar * 0.5f, 0.0014f, kCyan, 120.f);
+    }
 
     // side scroll thumb
     if (n > kVis) {
@@ -272,9 +282,12 @@ void draw(float dt) {
         const Item& it = m->items[static_cast<size_t>(m->cur)];
         if (!it.desc.empty()) {
             const float size = 0.021f, lh = size * 1.25f;
-            const auto lines = wrap(it.desc, (kW - 0.044f) / g_ar, size);
+            static std::string wrapped;
+            static std::vector<std::string> lines;
+            static float ar = 0.f;
+            if (wrapped != it.desc || ar != g_ar) wrapped = it.desc, ar = g_ar, lines = wrap(it.desc, kW - 0.044f, size);
             const float fh = 0.020f + lh * static_cast<float>(lines.size());
-            const float yf = yb + kArrowBar;
+            const float yf = yb + bar;
             R(0, yf, kW, fh, kPlum, 235.f);
             R(0, yf, kW, 0.0022f, kPink);
             for (size_t i = 0; i < lines.size(); ++i)
@@ -341,7 +354,19 @@ void init(const char* bannerTitle, const char* tagline) {
 void close() { g_open = false; }
 void open(Menu* m) { g_open = true, g_stack.assign(1, m), g_snap = true, g_qn = 0; }
 bool isOpen() { return g_open; }
-bool isOpen(const Menu* m) { return g_open && !g_stack.empty() && g_stack.back() == m; }
+bool isOpen(const Menu* root) { return g_open && !g_stack.empty() && g_stack.front() == root; }
+
+float textWidth(const std::string& s, float size, int font) {
+    static std::unordered_map<std::string, float> known;
+    static float ar = 0.f;
+    if (ar != g_ar || known.size() > 300) known.clear(), ar = g_ar;
+    const std::string key = s + '\n' + std::to_string(static_cast<int>(size * 10000.f) * 8 + font);
+    const auto it = known.find(key);
+    if (it != known.end()) return it->second;
+    const float w = getTextWidthFont(s.c_str(), size, font) * g_ar;
+    if (w > 0.f) known[key] = w;  // 0 until ViceHook knows the window
+    return w;
+}
 
 float aspect() {
     static ULONGLONG checked = 0;

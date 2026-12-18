@@ -10,6 +10,7 @@
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
+#include <share.h>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -212,8 +213,12 @@ void unlock(Vehicle v) {
 
 // Every police car near the player; the game may lock them again, so it is repeated.
 void unlockPoliceCars() {
-    for (const Vehicle& v : traffic::vehicles(30.f))
-        if (v == g_car || isLawVehicle(v)) unlock(v);
+    const Vector3 at = ENTITY::GET_ENTITY_COORDS(me(), FALSE);
+    for (const Vehicle& v : traffic::vehicles()) {
+        if (!ENTITY::DOES_ENTITY_EXIST(v)) continue;
+        const Vector3 c = ENTITY::GET_ENTITY_COORDS(v, FALSE);
+        if (std::hypot(c.x - at.x, c.y - at.y) < 30.f && (v == g_car || isLawVehicle(v))) unlock(v);
+    }
 }
 
 }  // namespace
@@ -265,7 +270,6 @@ bool bringCar(const PatrolCar& c, Vector3 spot) {
 
 // Keeps the game's own police off the player. Ignoring them covers only the wanted system: officers still react to an
 // armed player by themselves, so those nearby are also told to let such events pass, and let go of again further away.
-constexpr Hash kCops = 0xA49E591C;  // joaat("COP"), the police's relationship group
 std::vector<Ped> g_calmed;
 
 void releaseCops(float beyond) {
@@ -293,14 +297,13 @@ void policeOff() {
     }
 
     releaseCops(120.f);
-    for (const Ped& cop : traffic::people(80.f)) {
-        if (cop == p || PED::GET_PED_RELATIONSHIP_GROUP_HASH(cop) != kCops) continue;
+    for (const Ped& cop : traffic::officers()) {
+        if (cop == p || !ENTITY::DOES_ENTITY_EXIST(cop)) continue;
         bool known = false;
         for (const Ped& k : g_calmed) known = known || k == cop;
         if (!known) {
             PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(cop, TRUE);
             g_calmed.push_back(cop);
-            log("police: officer calmed, %d near", static_cast<int>(g_calmed.size()));
         }
         if (PED::IS_PED_IN_COMBAT(cop, p)) {  // already after the player
             TASK::CLEAR_PED_TASKS(cop, TRUE, FALSE);
@@ -352,11 +355,10 @@ void log(const char* fmt, ...) {
     va_end(ap);
     SYSTEMTIME t;
     GetLocalTime(&t);
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, modsFile(L"LeonidaFR.log").c_str(), L"a") == 0 && f) {
-        fprintf(f, "[%02d:%02d:%02d] %s\n", t.wHour, t.wMinute, t.wSecond, msg);
-        fclose(f);
-    }
+    static FILE* f = _wfsopen(modsFile(L"LeonidaFR.log").c_str(), L"a", _SH_DENYNO);  // kept open: opening it took most of a line's time
+    if (!f) return;
+    fprintf(f, "[%02d:%02d:%02d] %s\n", t.wHour, t.wMinute, t.wSecond, msg);
+    fflush(f);
 }
 
 void init() {
@@ -368,7 +370,7 @@ void tick() {
     if (!g_onDuty || now - g_lastGuard < 500) return;  // the game's scripts set these back now and then
     g_lastGuard = now;
     policeOff();
-    unlockPoliceCars();
+    if (!PED::IS_PED_IN_ANY_VEHICLE(me(), FALSE, FALSE, FALSE)) unlockPoliceCars();  // only matters when getting in
 }
 
 bool goOnDuty(int i, int car, int uniformKind) {

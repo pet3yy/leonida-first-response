@@ -3,6 +3,8 @@
 #include "neonmenu.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 
 namespace hud {
 namespace {
@@ -13,7 +15,7 @@ constexpr uint32_t kNight = 0x0B0620E0, kPlum = 0x1B0F42E6, kPink = 0xFF2E93FF, 
 constexpr int kBold = 2, kBody = 3, kLeft = 0, kCentre = 1, kRight = 2;
 
 std::string g_who, g_line;
-uint64_t g_lineUntil = 0;
+uint64_t g_lineUntil = 0, g_cardUntil = 0;
 std::string g_title;
 std::vector<Row> g_rows;
 
@@ -28,7 +30,7 @@ void slat(float x, float y, float w, float h, float lean, uint32_t c) {  // lean
 void text(const std::string& s, float x, float y, float size, uint32_t c, int align, int font) {
     drawTextFont(s.c_str(), X(x), y, size, c, align, font);
 }
-float width(const std::string& s, float size, int font) { return getTextWidthFont(s.c_str(), size, font) * nm::aspect(); }
+float width(const std::string& s, float size, int font) { return nm::textWidth(s, size, font); }
 void dot(float x, float y, float r, uint32_t c) {  // a diamond, like the menu's check marks
     const float p[8] = {X(x), y - r, X(x + r), y, X(x), y + r, X(x - r), y};
     drawPoly(p, 4, c);
@@ -47,7 +49,7 @@ void elsPanel(const Els& e, uint64_t ms) {
 
     // the light bar: red and blue sides swapping, faster with every stage
     constexpr int kSegments = 10;
-    const uint64_t beat = e.stage == 1 ? 420 : e.stage == 2 ? 230 : 110;
+    const uint64_t beat = e.stage == 1 ? 600 : e.stage == 2 ? 350 : 200;
     const bool flip = ms / beat % 2 != 0;
     const float seg = inW / kSegments;
     for (int i = 0; i < kSegments; ++i) {
@@ -73,7 +75,7 @@ void elsPanel(const Els& e, uint64_t ms) {
     const float ry = y + 0.104f, half = inW / 2.f;
     const bool sound = e.siren || e.burst;
     text("SIREN", in, ry, 0.0155f, kLav, kLeft, kBold);
-    dot(in + 0.064f, ry + 0.0075f, 0.0065f, sound ? (ms / 180 % 2 ? kPink : kYellow) : 0x2A1A5AFF);
+    dot(in + 0.064f, ry + 0.0075f, 0.0065f, sound ? (flip ? kPink : kYellow) : 0x2A1A5AFF);
     text(e.burst ? "BURST" : e.siren ? "ON" : "OFF", in + 0.077f, ry, 0.0155f, sound ? kWhite : kDim, kLeft, kBold);
     text("TYPE", in + half + 0.002f, ry, 0.0155f, kLav, kLeft, kBold);
     for (int i = 0; i < 5; ++i)
@@ -101,12 +103,34 @@ void prompt(const char* key, const std::string& t) {
     text(t, x + kw + tw / 2.f - 0.002f, kY + 0.004f, kSize, kWhite, kCentre, kBold);
 }
 
+void guide(const std::string& t, float angle, float metres) {
+    constexpr float kSize = 0.019f, kY = 0.045f, kH = 0.036f, kArrow = 0.052f, kR = 0.0125f;
+    char dist[24];
+    if (metres < 1000.f) snprintf(dist, sizeof(dist), "%.0f m", metres);
+    else snprintf(dist, sizeof(dist), "%.1f km", metres / 1000.f);
+    const float tw = width(t, kSize, kBold), dw = 0.050f, w = kArrow + tw + dw + 0.034f, x = -w / 2.f;
+    slat(x, kY, kArrow, kH, 0.008f, 0x1B0F42F0);
+    slat(x + kArrow - 0.004f, kY, w - kArrow, kH, 0.008f, kNight);
+    slat(x, kY + kH - 0.0018f, w - 0.012f, 0.0018f, 0.f, kPink);
+    // steps of 5 degrees: the overlay only repaints when something changed
+    const float a = std::round(angle / 0.0873f) * 0.0873f, dx = std::sin(a), dy = -std::cos(a), cx = x + kArrow / 2.f, cy = kY + kH / 2.f;
+    static const float kShape[4][2] = {{1.f, 0.f}, {-0.8f, 0.8f}, {-0.35f, 0.f}, {-0.8f, -0.8f}};  // tip, wing, notch, wing
+    float p[8];
+    for (int i = 0; i < 4; ++i) {
+        const float u = kShape[i][0] * kR, v = kShape[i][1] * kR;
+        p[2 * i] = X(cx + u * dx - v * dy), p[2 * i + 1] = cy + u * dy + v * dx;
+    }
+    drawPoly(p, 4, kOrange);
+    text(t, x + kArrow + 0.010f, kY + 0.0065f, kSize, kWhite, kLeft, kBold);
+    text(dist, x + w - 0.018f, kY + 0.0065f, kSize, kCyan, kRight, kBold);
+}
+
 void say(const std::string& who, const std::string& line) {
     g_who = who, g_line = line;
     g_lineUntil = GetTickCount64() + 2500 + 55 * line.size();
 }
 
-void card(const std::string& title, const std::vector<Row>& rows) { g_title = title, g_rows = rows; }
+void card(const std::string& title, const std::vector<Row>& rows) { g_title = title, g_rows = rows, g_cardUntil = GetTickCount64() + 15000; }
 void clearCard() { g_rows.clear(); }
 
 void tick(uint64_t ms) {
@@ -117,7 +141,7 @@ void tick(uint64_t ms) {
         text(g_who, 0.f, kY + 0.005f, 0.017f, kYellow, kCentre, kBold);
         text(g_line, 0.f, kY + 0.025f, kSize, kWhite, kCentre, kBody);
     }
-    if (!g_rows.empty()) {
+    if (!g_rows.empty() && ms < g_cardUntil) {
         constexpr float kW = 0.36f, kRow = 0.030f, kHead = 0.040f, kY = 0.11f, kSize = 0.020f;
         const float x = rightEdge() - kW, h = kHead + kRow * static_cast<float>(g_rows.size()) + 0.012f;
         rect(x, kY, kW, h, kNight);

@@ -1,6 +1,7 @@
 // Renders hud.cpp outside the game with GDI+: hud_preview <width> <height> <scene> <out.png>..
 #define VICEHOOK_BUILDING  // the drawing calls are ours here, not imported
 #include "../plugin/src/hud.cpp"
+#include "../plugin/src/neonmenu.cpp"
 
 #include <cstdlib>
 #include <objidl.h>
@@ -24,7 +25,11 @@ static float measure(const char* s, float size, int f) {
     delete ft;
     return r.Width;
 }
-namespace nm { float aspect() { return float(W) / float(H); } }
+VH_API void drawLine(float x1, float y1, float x2, float y2, float w, uint32_t c) { Pen p(col(c), w * H); g->DrawLine(&p, x1 * W, y1 * H, x2 * W, y2 * H); }
+VH_API int createFont(const char*, int, BOOL) { return -1; }
+VH_API void blockGameInput(uint32_t) {}
+VH_API void keyboardHandlerRegister(KeyboardHandler) {}
+VH_API void keyboardHandlerUnregister(KeyboardHandler) {}
 VH_API void drawRect(float x, float y, float w, float h, uint32_t c) { SolidBrush b(col(c)); g->FillRectangle(&b, x * W, y * H, w * W, h * H); }
 VH_API void drawPoly(const float* p, int n, uint32_t c) {
     std::vector<PointF> v;
@@ -58,7 +63,17 @@ int main(int, char** a) {
     if (scene == "stage3") hud::elsPanel({3, true, false, 4}, 0), hud::prompt("E", "PULL OVER");
     if (scene == "burst") hud::elsPanel({1, false, true, 0}, 0);
     if (scene == "stop") {
-        hud::prompt("E", "TALK TO THE DRIVER");
+        static nm::Menu menu, sub;
+        menu.subtitle = "MARISOL QUINTERO", menu.compact = true;
+        sub.items.push_back(nm::button("x", ""));
+        menu.items = {nm::submenu("Talk", "Ask them something.", &sub), nm::submenu("Check With Dispatch", "Run the name or the plate.", &sub),
+                      nm::submenu("Search", "The person or the car.", &sub),
+                      nm::button("Arrest", "Have a reason: a warrant, a stolen car, no licence, or something you found."),
+                      nm::button("Back in the Car", "They get back in and wait."), nm::submenu("End the Stop", "Warning, ticket or let them go.", &sub)};
+        menu.cur = 3;
+        nm::init("Leonida", "FIRST RESPONSE"), nm::open(&menu);
+        for (int i = 0; i < 12; ++i) g->FillRectangle(&sky, 0, 0, W, H), Sleep(20), nm::tick(&menu);
+        hud::guide("TRAFFIC STOP", 0.8f, 46.f);
         hud::say("DRIVER", "Evening, officer. Was I going too fast back there?");
         hud::card("DISPATCH: NAME CHECK", {{"Name", "Marisol Quintero"}, {"Born", "14 Mar 1988"}, {"Licence", "SUSPENDED", true}, {"Warrants", "Burglary", true}});
         hud::tick(GetTickCount64());

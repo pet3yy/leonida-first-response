@@ -1,12 +1,12 @@
-// The on-screen pointer to the patrol car: over the car when it is in view, else an arrow showing which way to turn.
+// Which way to go: to the patrol car, or to whatever else matters now. One at a time (hud::guide).
 #pragma once
 #include "main.h"
 
 namespace pointer {
 
-// Every frame from the script loop.
+// Every frame from the script loop, after everything that may call mark(): the patrol car, unless mark() was used.
 void tick();
-// The same pointer for anything else, this frame. FROM_AFAR: with the distance, and an arrow when it is out of view.
-void mark(Entity e, const char* text, uint32_t rgba, bool fromAfar);
+// Points at E this frame.
+void mark(Entity e, const char* text);
 
 }  // namespace pointer

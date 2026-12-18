@@ -7,6 +7,7 @@
 #include "neonmenu.h"
 #include "pointer.h"
 #include "stop.h"
+#include "traffic.h"
 #include "uniform.h"
 
 #include <string>
@@ -112,20 +113,52 @@ static void runPending() {
     }
 }
 
+// What the mod costs per frame, by part, into LeonidaFR.log every minute on duty. Waiting isn't counted.
+struct Meter {
+    static constexpr int kParts = 5;
+    double sum[kParts] = {}, worst = 0.0, frame = 0.0;
+    LARGE_INTEGER last{}, perSecond{};
+    int frames = 0;
+    ULONGLONG since = GetTickCount64();
+
+    Meter() { QueryPerformanceFrequency(&perSecond); }
+    void begin() { QueryPerformanceCounter(&last), frame = 0.0; }
+    void part(int i) {
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        const double ms = 1000.0 * static_cast<double>(now.QuadPart - last.QuadPart) / static_cast<double>(perSecond.QuadPart);
+        sum[i] += ms, frame += ms, last = now;
+    }
+    void end() {
+        worst = frame > worst ? frame : worst, ++frames;
+        if (GetTickCount64() - since < 60000) return;
+        if (duty::onDuty()) {
+            const auto avg = [this](int i) { return sum[i] / frames; };
+            duty::log("cost: %.2f ms a frame, worst %.2f (menu %.2f, duty %.2f, lights %.2f, stops %.2f, drawing %.2f), %d frames", avg(0) + avg(1) + avg(2) + avg(3) + avg(4),
+                      worst, avg(0), avg(1), avg(2), avg(3), avg(4), frames);
+        }
+        for (double& s : sum) s = 0.0;
+        worst = 0.0, frames = 0, since = GetTickCount64();
+    }
+};
+
 static void scriptMain() {
     nm::init("Leonida", "FIRST RESPONSE");
     duty::init();
+    traffic::init();
     els::init();
     stop::init();
     buildMenus();  // after els, which knows the patterns
     duty::log("Leonida First Response loaded");
+    Meter meter;
     for (;;) {
-        nm::tick(&g_main);
-        duty::tick();
-        els::tick();
-        stop::tick();
-        hud::tick(GetTickCount64());
-        pointer::tick();
+        meter.begin();
+        nm::tick(&g_main), meter.part(0);
+        duty::tick(), traffic::tick(), meter.part(1);
+        els::tick(), meter.part(2);
+        stop::tick(), meter.part(3);
+        hud::tick(GetTickCount64()), pointer::tick(), meter.part(4);
+        meter.end();
         if (g_pending != Pending::None) runPending();
         WAIT(0);
     }

@@ -47,7 +47,7 @@ int g_seat = 2;
 Do g_busy = Do::None;
 ULONGLONG g_busyUntil = 0;
 
-nm::Menu g_menu{"TRAFFIC STOP", {}};
+nm::Menu g_menu, g_talk, g_checks, g_search, g_end;  // the stop menu and its pages
 Do g_do = Do::None;
 volatile bool g_ePressed = false;
 std::mt19937 g_rng;
@@ -124,13 +124,13 @@ Vehicle findTarget(bool why) {
     // Forward from two points, as the spot beside the patrol car is found, which works in game.
     const Vector3 my = at(mine), nose = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(mine, v3(0.f, 1.f, 0.f));
     const float dx = nose.x - my.x, dy = nose.y - my.y;
-    const std::vector<Vehicle> cars = traffic::vehicles(50.f);
+    const std::vector<Vehicle>& cars = traffic::vehicles();
     Vehicle best;
     float bestAt = 1e6f;
     int logged = 0;
     if (why) duty::log("stop: looking ahead (%.2f %.2f) among %d cars", dx, dy, static_cast<int>(cars.size()));
     for (const Vehicle& v : cars) {
-        if (v == mine) continue;
+        if (v == mine || !there(v)) continue;
         const Vector3 p = at(v);
         const float ex = p.x - my.x, ey = p.y - my.y, ahead = ex * dx + ey * dy, side = std::fabs(ex * dy - ey * dx);
         if (ahead < 2.f || ahead > 45.f || side > 25.f || std::fabs(p.z - my.z) > 6.f) continue;
@@ -366,35 +366,46 @@ void result(Do what) {
     }
 }
 
-// Menu callbacks only note the choice; it runs from tick(), outside the menu's own handling.
+// At most six rows, whatever the state; what has been done already is left out. Callbacks only note the choice: it runs
+// from tick(), outside the menu's own handling.
 void buildMenu() {
-    std::vector<nm::Item> items;
-    const auto add = [&items](const char* label, const char* desc, Do what) { items.push_back(nm::button(label, desc, [what](nm::Item&) { g_do = what; })); };
+    for (nm::Menu* m : {&g_menu, &g_talk, &g_checks, &g_search, &g_end}) m->items.clear(), m->cur = m->top = 0, m->compact = true;
+    const auto add = [](nm::Menu& m, const char* label, const char* desc, Do what) {
+        m.items.push_back(nm::button(label, desc, [what](nm::Item&) { g_do = what; }));
+    };
+    const auto page = [](const char* label, const char* desc, nm::Menu& m, const char* title) {
+        m.subtitle = title;
+        if (!m.items.empty()) g_menu.items.push_back(nm::submenu(label, desc, &m));
+    };
+    g_menu.subtitle = g_askedLicence ? g_person.name : "TRAFFIC STOP";
+    for (char& c : g_menu.subtitle) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+
+    if (!g_askedLicence) add(g_talk, "Ask for Licence", "Name and date of birth.", Do::Licence);
+    add(g_talk, "Ask Where They're Going", "People with something to hide don't always have a good answer.", Do::Where);
+    if (g_askedLicence && !g_known.name) add(g_checks, "Run the Name", "Licence and open warrants.", Do::RunName);
+    if (!g_known.plate) add(g_checks, "Run the Plate", "Owner, insurance, and whether it's stolen.", Do::RunPlate);
+    if (!g_known.searchedThem) add(g_search, "Search Them", "Pockets and waistband.", Do::SearchThem);
+    if (!g_known.searchedCar) add(g_search, "Search the Car", "Doors open, under the seats, the lot.", Do::SearchCar);
+    add(g_end, "Give a Warning", "They drive off with a warning.", Do::Warn);
+    add(g_end, "Write a Ticket", "They drive off with a ticket.", Do::Ticket);
+    add(g_end, "Let Them Go", "They drive off.", Do::Release);
+
     if (g_cuffed) {
-        add("Put in My Car", "They walk to your patrol car and get in the back. Drive them to a station.", Do::MyCar);
-        add("Call a Transport Unit", "Another car from your agency comes to collect them.", Do::Transport);
-        if (!g_known.searchedThem) add("Search Them", "Pockets and waistband.", Do::SearchThem);
-        if (!g_known.searchedCar) add("Search the Car", "Doors open, under the seats, the lot.", Do::SearchCar);
-        add("Take the Cuffs Off", "Changed your mind.", Do::Uncuff);
-    } else {
-        add("Ask for Licence", "Name and date of birth.", Do::Licence);
-        add("Ask Where They're Going", "People with something to hide don't always have a good answer.", Do::Where);
-        if (g_askedLicence) add("Run the Name", "Dispatch checks the licence and any warrants.", Do::RunName);
-        add("Run the Plate", "Dispatch checks the owner, insurance and whether it's stolen.", Do::RunPlate);
-        if (!g_out) add("Order Out of the Car", "Needed before a search or an arrest.", Do::Out);
-        else {
-            add("Search Them", "Pockets and waistband.", Do::SearchThem);
-            add("Search the Car", "Doors open, under the seats, the lot.", Do::SearchCar);
-            add("Arrest", "Cuffs on. Have a reason: a warrant, a stolen car, no licence or something you found.", Do::Cuff);
-            add("Back in the Car", "They get back in and wait.", Do::Back);
-        }
-        add("Give a Warning", "Ends the stop.", Do::Warn);
-        add("Write a Ticket", "Ends the stop.", Do::Ticket);
-        add("Let Them Go", "Ends the stop.", Do::Release);
+        add(g_menu, "Put in My Car", "In the back. Drive them to a station.", Do::MyCar);
+        add(g_menu, "Call a Transport Unit", "A car from your agency collects them.", Do::Transport);
+        page("Search", "The person or the car.", g_search, "SEARCH");
+        add(g_menu, "Take the Cuffs Off", "Changed your mind.", Do::Uncuff);
+        return;
     }
-    g_menu.items = std::move(items);
-    if (g_menu.cur >= static_cast<int>(g_menu.items.size())) g_menu.cur = g_menu.top = 0;
-    if (g_menu.top > g_menu.cur) g_menu.top = g_menu.cur;
+    page("Talk", "Ask them something.", g_talk, "TALK");
+    page("Check With Dispatch", "Run the name or the plate.", g_checks, "DISPATCH");
+    if (!g_out) add(g_menu, "Order Out of the Car", "Needed before a search or an arrest.", Do::Out);
+    else {
+        page("Search", "The person or the car.", g_search, "SEARCH");
+        add(g_menu, "Arrest", "Have a reason: a warrant, a stolen car, no licence, or something you found.", Do::Cuff);
+        add(g_menu, "Back in the Car", "They get back in and wait.", Do::Back);
+    }
+    page("End the Stop", "Warning, ticket or let them go.", g_end, "END THE STOP");
 }
 
 void tickStopped(ULONGLONG now) {
@@ -411,24 +422,26 @@ void tickStopped(ULONGLONG now) {
         const Do done = g_busy;
         g_busy = Do::None;
         result(done);
+        if (nm::isOpen(&g_menu)) buildMenu(), nm::open(&g_menu);  // what it found out changes the choices
     }
 
     const bool atDriver = onFoot() && (apart(me(), g_driver) < (g_out ? 3.5f : 2.6f));
     if (nm::isOpen(&g_menu)) {
         if (!onFoot() || apart(me(), g_driver) > 12.f) return nm::close();
+        if (g_do == Do::None || g_busy != Do::None) return;  // one thing at a time: the choice waits its turn
         const Do what = g_do;
         g_do = Do::None;
-        if (what != Do::None && g_busy == Do::None) act(what);
-        if (g_phase == Phase::Stopped) buildMenu();
+        act(what);
+        if (g_phase == Phase::Stopped && nm::isOpen(&g_menu)) buildMenu(), nm::open(&g_menu);  // back to its first page
         return;
     }
     if (nm::isOpen()) return;
-    if (!atDriver) return pointer::mark(g_out ? Entity(g_driver) : Entity(g_car), "TRAFFIC STOP", 0xFF9A3CFF, true);
+    if (!atDriver) return pointer::mark(g_out ? Entity(g_driver) : Entity(g_car), "TRAFFIC STOP");
     hud::prompt("E", g_out ? "TALK" : "TALK TO THE DRIVER");
     blockGameKey('E');
     if (g_ePressed) {
         if (!g_askedLicence && !g_out && g_busy == Do::None && !g_known.plate) driverSays(greeting(g_person, g_rng));
-        g_menu.cur = g_menu.top = 0, g_do = Do::None;
+        g_do = Do::None;
         buildMenu();
         nm::open(&g_menu);
     }
@@ -483,10 +496,11 @@ void tickPhase() {
         }
         if (g_ePressed || now - looked > 250) looked = now, g_target = findTarget(g_ePressed);
         if (!there(g_target)) {
-            if (g_ePressed) showNotification("No car ahead to pull over. Get behind one.");
+            static ULONGLONG told = 0;
+            if (g_ePressed && now - told > 4000) told = now, showNotification("No car ahead to pull over. Get behind one.");
             return;
         }
-        pointer::mark(g_target, "PULL OVER", 0xFF9A3CFF, false);
+        pointer::mark(g_target, "CAR AHEAD");
         hud::prompt("E", "PULL OVER");
         if (g_ePressed) begin(g_target);
         return;
@@ -498,7 +512,7 @@ void tickPhase() {
         case Phase::PullingOver: {
             const float speed = ENTITY::GET_ENTITY_SPEED(g_car);
             const Vector3 p = at(g_car);
-            pointer::mark(g_car, "PULLING OVER", 0xFF9A3CFF, true);
+            pointer::mark(g_car, "PULLING OVER");
             const bool arrived = std::hypot(p.x - g_pullTo.x, p.y - g_pullTo.y) < 5.f;
             if (arrived || passed > 10000 || (passed > 3000 && speed < 0.5f)) {
                 halt(g_car);

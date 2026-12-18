@@ -27,6 +27,7 @@ struct Menu {
     std::string subtitle;
     std::vector<Item> items;
     int cur = 0, top = 0;
+    bool compact = false;  // no banner: for menus used in the middle of play
 };
 
 inline Item button(const char* label, const char* desc, std::function<void(Item&)> fn = {}) {
@@ -51,9 +52,11 @@ void close();
 // Opens M on its own instead of the root menu; Back closes it. M has to outlive the menu.
 void open(Menu* m);
 bool isOpen();
-bool isOpen(const Menu* m);
+bool isOpen(const Menu* root);  // M or a submenu of it, opened with open(M)
 // The game window's width / height, for anything else that draws.
 float aspect();
+// Width of a text in window heights. Measured once and remembered: measuring is the slow part of drawing.
+float textWidth(const std::string& s, float size, int font);
 // From DllMain on detach.
 void shutdown();
 // Every frame from the script loop: reads input, draws. Pass the root menu.
