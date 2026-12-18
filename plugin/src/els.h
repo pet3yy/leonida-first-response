@@ -1,6 +1,7 @@
 // Emergency lighting: three light stages, a siren and a hand-held burst for the police car the player drives.
-//   J / K: stage up / down      N (the game's horn button; pad: left stick click): siren, which puts you in stage 3
-//   E held: siren burst         M: light pattern of the stage, remembered in LeonidaFR.ini
+//   Q tap: next stage      Q held: lights off
+//   G tap: siren on / off (on puts you in stage 3)      G held: siren burst
+// The siren changes its type by itself while it sounds. The game's own horn button works as the siren key too.
 #pragma once
 
 namespace els {
@@ -16,7 +17,8 @@ void tick();
 bool driving();
 // 0 off, 1-3.
 int stage();
-// Did a burst start this frame? (until the next tick)
-bool burstStarted();
+// The light pattern (1-5) of a stage (1-3), remembered in LeonidaFR.ini.
+int pattern(int stage);
+void setPattern(int stage, int pattern);
 
 }  // namespace els

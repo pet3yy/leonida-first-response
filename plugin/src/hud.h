@@ -11,7 +11,7 @@ struct Els {
     int stage;     // 0 off, 1-3
     bool siren;    // sounding at stage 3
     bool burst;    // held down by hand
-    int pattern;   // of this stage, 1-5
+    int tone;      // siren type, 0-4
 };
 // Every frame it should show, bottom right.
 void elsPanel(const Els& e, uint64_t ms);

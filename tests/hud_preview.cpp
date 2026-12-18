@@ -53,10 +53,10 @@ int main(int, char** a) {
     g->SetTextRenderingHint(TextRenderingHintAntiAlias);
     LinearGradientBrush sky(Point(0, 0), Point(0, H), Color(255, 120, 150, 190), Color(255, 70, 72, 80));
     g->FillRectangle(&sky, 0, 0, W, H);
-    if (scene == "off") hud::elsPanel({0, false, false, 1}, 0);
-    if (scene == "stage2") hud::elsPanel({2, false, false, 3}, 0);
-    if (scene == "stage3") hud::elsPanel({3, true, false, 5}, 0), hud::prompt("E", "PULL OVER");
-    if (scene == "burst") hud::elsPanel({1, false, true, 1}, 0);
+    if (scene == "off") hud::elsPanel({0, false, false, 0}, 0);
+    if (scene == "stage2") hud::elsPanel({2, false, false, 2}, 0);
+    if (scene == "stage3") hud::elsPanel({3, true, false, 4}, 0), hud::prompt("E", "PULL OVER");
+    if (scene == "burst") hud::elsPanel({1, false, true, 0}, 0);
     if (scene == "stop") {
         hud::prompt("E", "TALK TO THE DRIVER");
         hud::say("DRIVER", "Evening, officer. Was I going too fast back there?");

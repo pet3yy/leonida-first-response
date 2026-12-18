@@ -28,6 +28,8 @@ struct PatrolCar {
 std::vector<PatrolCar> patrolCars(int station);
 // Does the game count it as a law enforcement vehicle?
 bool isLawVehicle(Vehicle v);
+// Does the car have this part on?
+bool hasPart(Vehicle v, uint32_t part);
 
 bool onDuty();
 // Where the shift started, as an index into stations().

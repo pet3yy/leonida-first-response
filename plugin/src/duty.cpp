@@ -337,6 +337,10 @@ std::vector<PatrolCar> patrolCars(int station) {
     return cars;
 }
 bool isLawVehicle(Vehicle v) { return vh::invoke<BOOL>(0x1A222320871FDED3ull, v) != FALSE; }
+bool hasPart(Vehicle v, uint32_t part) {
+    const std::vector<uint32_t> parts = partsOf(v);
+    return std::find(parts.begin(), parts.end(), part) != parts.end();
+}
 bool onDuty() { return g_onDuty; }
 int station() { return g_station; }
 Vehicle patrolCar() { return g_car; }

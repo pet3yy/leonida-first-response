@@ -117,25 +117,35 @@ void finish(const char* why) {
     phase(Phase::None, why);
 }
 
-// The car straight ahead, going our way, with someone to stop in it.
-Vehicle findTarget() {
+// The car straight ahead, going our way, with someone to stop in it. WHY: logs what was wrong with each car near.
+Vehicle findTarget(bool why) {
     static std::vector<Entity> all(1024);
     const Vehicle mine = PED::GET_VEHICLE_PED_IS_USING(me(), FALSE);
-    const Vector3 my = at(mine), dir = ENTITY::GET_ENTITY_FORWARD_VECTOR(mine);
+    // Forward from two points, as the spot beside the patrol car is found, which works in game.
+    const Vector3 my = at(mine), nose = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(mine, v3(0.f, 1.f, 0.f));
+    const float dx = nose.x - my.x, dy = nose.y - my.y;
     const int n = worldGetAll(VH_WORLD_VEHICLES, all.data(), static_cast<int>(all.size()));
     Vehicle best;
-    float bestAt = 30.f;
+    float bestAt = 1e6f;
+    int logged = 0;
+    if (why) duty::log("stop: looking ahead (%.2f %.2f) among %d cars", dx, dy, n);
     for (int i = 0; i < n && i < static_cast<int>(all.size()); ++i) {
         const Vehicle v = all[static_cast<size_t>(i)];
         if (v == mine) continue;
         const Vector3 p = at(v);
-        const float ex = p.x - my.x, ey = p.y - my.y, ahead = ex * dir.x + ey * dir.y, side = std::fabs(ex * dir.y - ey * dir.x);
-        if (ahead < 3.f || side > 4.5f || ahead + 2.f * side >= bestAt || std::fabs(p.z - my.z) > 5.f) continue;
-        const Vector3 d = ENTITY::GET_ENTITY_FORWARD_VECTOR(v);
-        if (d.x * dir.x + d.y * dir.y < 0.5f || duty::isLawVehicle(v)) continue;
+        const float ex = p.x - my.x, ey = p.y - my.y, ahead = ex * dx + ey * dy, side = std::fabs(ex * dy - ey * dx);
+        if (ahead < 2.f || ahead > 45.f || side > 25.f || std::fabs(p.z - my.z) > 6.f) continue;
+        const Vector3 front = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(v, v3(0.f, 1.f, 0.f));
+        const float same = (front.x - p.x) * dx + (front.y - p.y) * dy;
         const Ped driver = VEHICLE::GET_PED_IN_VEHICLE_SEAT(v, -1);
-        if (!there(driver) || driver == me() || !PED::IS_PED_HUMAN(driver) || PED::IS_PED_DEAD_OR_DYING(driver, TRUE)) continue;
-        best = v, bestAt = ahead + 2.f * side;
+        const char* wrong = side > 3.5f + 0.15f * ahead                 ? "too far to the side"  // wider with distance, for bends
+                            : same < 0.4f                               ? "going another way"
+                            : !there(driver) || driver == me()          ? "no driver"
+                            : PED::IS_PED_DEAD_OR_DYING(driver, TRUE)   ? "driver dead"
+                            : duty::isLawVehicle(v)                     ? "police car"
+                                                                        : nullptr;
+        if (why && logged < 12) ++logged, duty::log("stop:   %.0f m ahead, %.1f m aside, direction %.2f: %s", ahead, side, same, wrong ? wrong : "can be stopped");
+        if (!wrong && ahead + 2.f * side < bestAt) best = v, bestAt = ahead + 2.f * side;
     }
     return best;
 }
@@ -465,11 +475,21 @@ void tickPhase() {
     const ULONGLONG now = GetTickCount64(), passed = now - g_since;
     if (g_phase == Phase::None) {
         static ULONGLONG looked = 0;
-        if (!els::driving() || els::stage() == 0 || nm::isOpen()) return g_target = Vehicle{}, void();
-        if (now - looked > 250) looked = now, g_target = findTarget();
-        if (!there(g_target)) return;
-        pointer::mark(g_target, "E  PULL OVER", 0xFF9A3CFF, false);
-        if (els::burstStarted()) begin(g_target);
+        if (!els::driving() || nm::isOpen()) return g_target = Vehicle{}, void();
+        blockGameKey('E');
+        if (els::stage() == 0) {
+            g_target = Vehicle{};
+            if (g_ePressed) showNotification("Lights on first: tap Q");
+            return;
+        }
+        if (g_ePressed || now - looked > 250) looked = now, g_target = findTarget(g_ePressed);
+        if (!there(g_target)) {
+            if (g_ePressed) showNotification("No car ahead to pull over. Get behind one.");
+            return;
+        }
+        pointer::mark(g_target, "PULL OVER", 0xFF9A3CFF, false);
+        hud::prompt("E", "PULL OVER");
+        if (g_ePressed) begin(g_target);
         return;
     }
     if (!there(g_driver) || PED::IS_PED_DEAD_OR_DYING(g_driver, TRUE)) return finish("the driver is dead or gone");

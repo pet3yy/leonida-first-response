@@ -13,7 +13,7 @@
 
 static HMODULE g_module;
 
-static nm::Menu g_main{"PATROL MENU", {}}, g_callouts{"CALLOUT TYPES", {}}, g_uniform{"UNIFORM", {}};
+static nm::Menu g_main{"PATROL MENU", {}}, g_callouts{"CALLOUT TYPES", {}}, g_uniform{"UNIFORM", {}}, g_lights{"EMERGENCY LIGHTS", {}};
 static int g_station = 0, g_car = 0, g_kind = 0, g_piece = 0;
 
 // Menu callbacks run inside the menu's input handling; anything that waits (teleport, outfits) runs from the
@@ -71,6 +71,11 @@ static void buildMenus() {
     }));
     fillForce(g_main.items[2], g_uniform.items[0]);
     g_main.items.push_back(nm::submenu("Uniform", "Choose the uniform and which pieces of it you wear.", &g_uniform));
+    const std::vector<std::string> patterns = {"Pattern 1", "Pattern 2", "Pattern 3", "Pattern 4", "Pattern 5"};
+    for (int s = 1; s <= 3; ++s)
+        g_lights.items.push_back(nm::list(("Stage " + std::to_string(s)).c_str(), "The light pattern of this stage. Shown at once if it is on now.", patterns,
+                                          els::pattern(s) - 1, [s](nm::Item& i) { els::setPattern(s, i.sel + 1); }));
+    g_main.items.push_back(nm::submenu("Emergency Lights", "Choose the light pattern of each stage.", &g_lights));
     g_main.items.push_back(nm::submenu("Callouts", "Choose which callouts can come in.", &g_callouts));
     g_main.items.push_back(nm::button("Request Backup", "Call nearby units to your position. (coming soon)",
                                       [](nm::Item&) { note("Backup isn't in yet"); }));
@@ -108,17 +113,17 @@ static void runPending() {
 }
 
 static void scriptMain() {
-    buildMenus();
     nm::init("Leonida", "FIRST RESPONSE");
     duty::init();
     els::init();
     stop::init();
+    buildMenus();  // after els, which knows the patterns
     duty::log("Leonida First Response loaded");
     for (;;) {
         nm::tick(&g_main);
         duty::tick();
         els::tick();
-        stop::tick();  // after els: the siren burst is the signal to pull over
+        stop::tick();
         hud::tick(GetTickCount64());
         pointer::tick();
         if (g_pending != Pending::None) runPending();

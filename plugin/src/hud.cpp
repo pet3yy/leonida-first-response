@@ -69,20 +69,20 @@ void elsPanel(const Els& e, uint64_t ms) {
         text(kStages[i].name, cx + cell / 2.f, cy + 0.031f, 0.0135f, on ? kWhite : kDim, kCentre, kBold);
     }
 
-    // siren and pattern
+    // siren and its type
     const float ry = y + 0.104f, half = inW / 2.f;
     const bool sound = e.siren || e.burst;
     text("SIREN", in, ry, 0.0155f, kLav, kLeft, kBold);
     dot(in + 0.064f, ry + 0.0075f, 0.0065f, sound ? (ms / 180 % 2 ? kPink : kYellow) : 0x2A1A5AFF);
     text(e.burst ? "BURST" : e.siren ? "ON" : "OFF", in + 0.077f, ry, 0.0155f, sound ? kWhite : kDim, kLeft, kBold);
-    text("PATTERN", in + half + 0.002f, ry, 0.0155f, kLav, kLeft, kBold);
+    text("TYPE", in + half + 0.002f, ry, 0.0155f, kLav, kLeft, kBold);
     for (int i = 0; i < 5; ++i)
-        dot(in + half + 0.084f + 0.0135f * static_cast<float>(i), ry + 0.0075f, i + 1 == e.pattern ? 0.0065f : 0.0040f,
-            i + 1 == e.pattern ? (lit ? kCyan : kLav) : 0x4A3A82FF);
+        dot(in + half + 0.084f + 0.0135f * static_cast<float>(i), ry + 0.0075f, i == e.tone ? 0.0065f : 0.0040f,
+            i == e.tone ? (sound ? kCyan : kLav) : 0x4A3A82FF);
 
     // the keys, in two rows of two
     rect(in, y + 0.132f, inW, 0.0010f, 0x5A1A9AFF);
-    static const struct { const char *key, *does; } kKeys[4] = {{"J / K", "STAGE"}, {"N", "SIREN"}, {"HOLD E", "BURST"}, {"M", "PATTERN"}};
+    static const struct { const char *key, *does; } kKeys[4] = {{"Q", "NEXT STAGE"}, {"HOLD Q", "OFF"}, {"G", "SIREN"}, {"HOLD G", "BURST"}};
     for (int i = 0; i < 4; ++i) {
         const float kx = in + static_cast<float>(i % 2) * half, ky = y + 0.140f + static_cast<float>(i / 2) * 0.026f;
         const float w = width(kKeys[i].key, 0.0145f, kBold) + 0.014f;
