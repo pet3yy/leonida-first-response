@@ -60,7 +60,7 @@ int main(int, char** a) {
     g->FillRectangle(&sky, 0, 0, W, H);
     if (scene == "off") hud::elsPanel({0, false, false, ""}, 0);
     if (scene == "stage2") hud::elsPanel({2, false, false, ""}, 0);
-    if (scene == "stage3") hud::elsPanel({3, true, false, "MOTORBIKE"}, 0), hud::prompt("E", "PULL OVER");
+    if (scene == "stage3") hud::elsPanel({3, true, false, "TONE 2"}, 0), hud::prompt("E", "PULL OVER");
     if (scene == "burst") hud::elsPanel({1, false, true, "POLICE"}, 0);
     if (scene == "stop") {
         static nm::Menu menu, sub;
@@ -81,7 +81,7 @@ int main(int, char** a) {
     if (scene == "callout") {
         hud::card("CALLOUT: ACTIVE SHOOTER", {{"Place", "Vice City Shopping Plaza"}, {"District", "Crosstown"}, {"Distance", "0.9 km"}, {"Response", "CODE 3", true}});
         hud::say("DISPATCH", "All units, active shooter at Vice City Shopping Plaza, Crosstown.");
-        hud::prompt("Y", "ACCEPT CALLOUT"), hud::guide("SELECTED CAR", -0.4f, 23.f), hud::elsPanel({3, true, false, "RIOT VAN"}, 0);
+        hud::prompt("Y", "ACCEPT CALLOUT"), hud::guide("SELECTED CAR", -0.4f, 23.f), hud::elsPanel({3, true, false, "WAIL"}, 0);
         hud::tick(GetTickCount64());
     }
     CLSID png;
