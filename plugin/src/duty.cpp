@@ -29,7 +29,24 @@ const std::vector<Station> kStations = {
     {"Watson Bay Police Department", "WBPD", "Watson Bay", "wb", -4989.0f, -3375.9f},
 };
 
+// Models and police presets: Kerosene's vehicles.txt, read there from the game files. Which agency each livery
+// belongs to isn't known yet, so they are numbered.
+const std::vector<PatrolCar> kCars = {
+    {"Stanier 1", "stanierg2", 0x8BDE041C},   {"Stanier 2", "stanierg2", 0x2CA274DE},
+    {"Stanier 3", "stanierg2", 0x7F8AE636},   {"Stanier 4", "stanierg2", 0xD75192A7},
+    {"Buffalo 1", "buffalo6", 0x845C4327},    {"Buffalo 2", "buffalo6", 0x84F29776},
+    {"Buffalo 3", "buffalo6", 0x6FCFC207},    {"Buffalo Classic", "buffalo", 0x1FD2CC6C},
+    {"Gauntlet 1", "gauntlet4", 0x087D0BC4},  {"Gauntlet 2", "gauntlet4", 0x829DF565},
+    {"Granger", "granger", 0xF6263CCA},       {"Landstalker", "landstalker2", 0x82D4A58C},
+    {"Bison 1", "bison1800", 0x272B583F},     {"Bison 2", "bison1800", 0x916E4C03},
+};
+
+constexpr int kDefaultMaxWanted = 5;
+
 bool g_onDuty = false;
+Vehicle g_car;
+int g_maxWanted = 0;
+ULONGLONG g_lastGuard = 0;
 uint32_t g_ownOutfit = 0, g_uniform = 0;
 
 Ped me() { return PLAYER::PLAYER_PED_ID(); }
@@ -142,9 +159,51 @@ bool wearUniform(const Station& s) {
     return false;
 }
 
+// Parks the patrol car on the nearest road and stands the player at the driver's door. FALSE: no car, player not moved.
+bool bringCar(const PatrolCar& c) {
+    if (g_car.valid() && ENTITY::DOES_ENTITY_EXIST(g_car)) ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&g_car));
+    g_car = Vehicle{};
+
+    const Ped p = me();
+    const Vector3 at = ENTITY::GET_ENTITY_COORDS(p, FALSE);
+    alignas(16) Vector3 node{};
+    alignas(16) float heading[4] = {};
+    if (!PATHFIND::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING(at, reinterpret_cast<Any>(&node), reinterpret_cast<Any>(heading), 1, 3.f, FALSE)) {
+        log("car: no road found");
+        return false;
+    }
+    const float away = std::hypot(node.x - at.x, node.y - at.y);
+    if (away > 150.f) {
+        log("car: nearest road is %.0f m away, too far", away);
+        return false;
+    }
+    if (!spawnVehicle(vm::name64(c.model), v3(node.x, node.y, node.z + 0.5f), heading[0], &g_car)) {
+        log("car: the game refused %s (ViceHook.log says why)", c.model);
+        g_car = Vehicle{};
+        return false;
+    }
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(g_car, TRUE, TRUE);  // the game must not clear it away mid-shift
+    VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY(g_car, FALSE, 0, FALSE);
+    const bool dressed = addVehiclePart(g_car, c.preset) != FALSE;
+    log("car: %s at %.1f %.1f %.1f, %.0f m from the station, police preset %s", c.name, node.x, node.y, node.z, away,
+        dressed ? "on" : "REFUSED");
+
+    const Vector3 door = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(g_car, v3(-2.f, 0.3f, 0.2f));
+    place(p, door);
+    ENTITY::SET_ENTITY_HEADING(p, ENTITY::GET_ENTITY_HEADING(g_car));
+    return true;
+}
+
+// The game's own police would attack an officer who draws a gun: no wanted level, and they ignore the player.
+void policeOff() {
+    PLAYER::SET_MAX_WANTED_LEVEL(0);
+    PLAYER::SET_POLICE_IGNORE_PLAYER(me(), TRUE);
+}
+
 }  // namespace
 
 const std::vector<Station>& stations() { return kStations; }
+const std::vector<PatrolCar>& patrolCars() { return kCars; }
 bool onDuty() { return g_onDuty; }
 
 void log(const char* fmt, ...) {
@@ -162,8 +221,19 @@ void log(const char* fmt, ...) {
     }
 }
 
-bool goOnDuty(int i) {
-    if (i < 0 || i >= static_cast<int>(kStations.size())) return false;
+void init() {
+    if (PLAYER::GET_MAX_WANTED_LEVEL() == 0) PLAYER::SET_MAX_WANTED_LEVEL(kDefaultMaxWanted);
+}
+
+void tick() {
+    const ULONGLONG now = GetTickCount64();
+    if (!g_onDuty || now - g_lastGuard < 500) return;  // the game's scripts set these back now and then
+    g_lastGuard = now;
+    policeOff();
+}
+
+bool goOnDuty(int i, int car) {
+    if (i < 0 || i >= static_cast<int>(kStations.size()) || car < 0 || car >= static_cast<int>(kCars.size())) return false;
     const Station& s = kStations[static_cast<size_t>(i)];
     log("going on duty: %s, %s", s.agency, s.place);
     showNotification("Leonida First Response: heading to the station...");
@@ -174,6 +244,10 @@ bool goOnDuty(int i) {
         if (uniform) goOffDuty();
         return false;
     }
+    if (!bringCar(kCars[static_cast<size_t>(car)])) showNotification("No patrol car could be brought here (see LeonidaFR.log)");
+    g_maxWanted = PLAYER::GET_MAX_WANTED_LEVEL();
+    PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me());
+    policeOff();
     g_onDuty = true;
     const std::string msg = std::string("On duty: ") + s.agency + ", " + s.place;
     showNotification(msg.c_str());
@@ -187,7 +261,15 @@ void goOffDuty() {
         g_ownOutfit = 0;
     }
     if (g_uniform) { outfitRelease(g_uniform); g_uniform = 0; }
-    if (g_onDuty) showNotification("Off duty");
+    if (g_onDuty) {
+        PLAYER::SET_MAX_WANTED_LEVEL(g_maxWanted > 0 ? g_maxWanted : kDefaultMaxWanted);
+        PLAYER::SET_POLICE_IGNORE_PLAYER(me(), FALSE);
+        showNotification("Off duty");
+    }
+    if (g_car.valid()) {  // left where it is; the game may clear it away now
+        if (ENTITY::DOES_ENTITY_EXIST(g_car)) ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED(reinterpret_cast<Any>(&g_car));
+        g_car = Vehicle{};
+    }
     g_onDuty = false;
     log("off duty");
 }

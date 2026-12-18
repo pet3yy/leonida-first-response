@@ -9,7 +9,7 @@
 static HMODULE g_module;
 
 static nm::Menu g_main{"PATROL MENU", {}}, g_callouts{"CALLOUT TYPES", {}};
-static int g_station = 0;
+static int g_station = 0, g_car = 0;
 
 // Menu callbacks run inside the menu's input handling; anything that waits (teleport, outfits) runs from the
 // script loop instead, after the menu has closed.
@@ -26,7 +26,7 @@ static void buildMenus() {
     std::vector<std::string> names;
     for (const duty::Station& s : duty::stations()) names.push_back(std::string(s.place) + " - " + s.short_);
 
-    g_main.items.push_back(nm::check("On Duty", "Teleports you to the chosen station in uniform. Untick to go off duty.", false,
+    g_main.items.push_back(nm::check("On Duty", "Starts your shift at the station, in uniform, beside your patrol car.", false,
                                      [](nm::Item& i) {
                                          g_pending = i.checked ? Pending::OnDuty : Pending::OffDuty;
                                          nm::close();
@@ -35,6 +35,10 @@ static void buildMenus() {
         g_station = i.sel;
         i.desc = duty::stations()[static_cast<size_t>(i.sel)].agency;
     }));
+    std::vector<std::string> cars;
+    for (const duty::PatrolCar& c : duty::patrolCars()) cars.push_back(c.name);
+    g_main.items.push_back(nm::list("Patrol Car", "The car waiting for you at the start of your next shift.", cars, 0,
+                                    [](nm::Item& i) { g_car = i.sel; }));
     g_main.items.push_back(nm::submenu("Callouts", "Choose which callouts can come in.", &g_callouts));
     g_main.items.push_back(nm::button("Request Backup", "Call nearby units to your position. (coming soon)",
                                       [](nm::Item&) { note("Backup isn't in yet"); }));
@@ -47,7 +51,7 @@ static void runPending() {
     g_pending = Pending::None;
     switch (p) {
         case Pending::OnDuty:
-            if (!duty::goOnDuty(g_station)) g_main.items[0].checked = false;
+            if (!duty::goOnDuty(g_station, g_car)) g_main.items[0].checked = false;
             break;
         case Pending::OffDuty: duty::goOffDuty(); break;
         case Pending::SavePos: duty::savePosition(); break;
@@ -58,9 +62,11 @@ static void runPending() {
 static void scriptMain() {
     buildMenus();
     nm::init("Leonida", "FIRST RESPONSE");
+    duty::init();
     duty::log("Leonida First Response loaded");
     for (;;) {
         nm::tick(&g_main);
+        duty::tick();
         if (g_pending != Pending::None) runPending();
         WAIT(0);
     }
