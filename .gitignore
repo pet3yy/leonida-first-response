@@ -4,3 +4,5 @@ vault/.obsidian/workspace*.json
 vault/.obsidian/cache
 *.user
 backups/
+# a path on this PC
+scripts/mods-folder.txt
