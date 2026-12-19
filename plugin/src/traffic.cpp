@@ -30,7 +30,7 @@ bool usable(const Entity& e) {
 bool handleOf(HandleOf fn, uint64_t entity, Entity* out) {
     alignas(16) uint64_t h[2] = {};
     __try {
-        fn(entity, h, 0);  // 0: only looks it up; making new ones filled one of the game's pools for ViceHook's author
+        fn(entity, h, 0);  // 0: only looks it up; making new ones (2) for everything filled one of the game's pools for ViceHook's author
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }

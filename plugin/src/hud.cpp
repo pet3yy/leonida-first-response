@@ -1,6 +1,6 @@
 #include "hud.h"
 
-#include "neonmenu.h"
+#include "ui.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,118 +9,158 @@
 namespace hud {
 namespace {
 
-// Units of window height, x from the middle of the window; divided by the aspect ratio when drawn, as the menu.
-constexpr uint32_t kNight = 0x0B0620E0, kPlum = 0x1B0F42E6, kPink = 0xFF2E93FF, kOrange = 0xFF9A3CFF, kCyan = 0x19E6FFFF,
-                   kYellow = 0xFFD23FFF, kLav = 0xCDBDFFFF, kWhite = 0xFFFFFFFF, kDim = 0x6F5FA8FF, kRed = 0xFF4D5EFF;
-constexpr int kBold = 2, kBody = 3, kLeft = 0, kCentre = 1, kRight = 2;
+using namespace ui;
 
 std::string g_who, g_line;
 uint64_t g_lineUntil = 0, g_cardUntil = 0;
 std::string g_title;
 std::vector<Row> g_rows;
 
-float X(float x) { return 0.5f + x / nm::aspect(); }
-// The right edge of the middle 16:9 of the window, where a super-ultrawide player still looks.
-float rightEdge() { return std::min(nm::aspect(), 16.f / 9.f) / 2.f - 0.045f; }
-void rect(float x, float y, float w, float h, uint32_t c) { drawRect(X(x), y, w / nm::aspect(), h, c); }
-void slat(float x, float y, float w, float h, float lean, uint32_t c) {  // leans "/"
-    const float p[8] = {X(x + lean), y, X(x + w), y, X(x + w - lean), y + h, X(x), y + h};
-    drawPoly(p, 4, c);
+// What the panel's buttons share while it is being drawn.
+Btn g_under;
+void touch(Btn b, float x, float y, float w, float h) {
+    if (g_pointer.over(x, y, w, h)) g_under = b;
 }
-void text(const std::string& s, float x, float y, float size, uint32_t c, int align, int font) {
-    drawTextFont(s.c_str(), X(x), y, size, c, align, font);
-}
-float width(const std::string& s, float size, int font) { return nm::textWidth(s, size, font); }
-void dot(float x, float y, float r, uint32_t c) {  // a diamond, like the menu's check marks
-    const float p[8] = {X(x), y - r, X(x + r), y, X(x), y + r, X(x - r), y};
-    drawPoly(p, 4, c);
+
+struct Look { uint32_t fill, line, text; };
+constexpr Look kUnlit{kRaised, kEdge, kDim}, kLitPink{kPinkDeep, kPink, kWhite}, kLitTeal{kTealDeep, kTeal, kWhite}, kLitAmber{kAmberDeep, kAmber, kWhite};
+
+void button(Btn b, const char* key, const char* one, const char* two, float x, float y, float w, float h, const Look& k) {
+    touch(b, x, y, w, h);
+    box(x, y, w, h, 0.006f, k.fill, g_pointer.over(x, y, w, h) ? kWhite : k.line);
+    if (two) label(one, x + w / 2.f, y + h * 0.32f, 0.0145f, k.text, kCentre), label(two, x + w / 2.f, y + h * 0.68f, 0.0145f, k.text, kCentre);
+    else label(one, x + w / 2.f, y + h / 2.f, 0.0185f, k.text, kCentre);
+    label(key, x + 0.0045f, y + 0.0075f, 0.0105f, k.line == kEdge ? kDim : k.line);
 }
 
 }  // namespace
 
-void elsPanel(const Els& e, uint64_t ms) {
-    constexpr float kW = 0.315f, kH = 0.205f, kPad = 0.016f, kLean = 0.010f;
-    const float x = rightEdge() - kW, y = 0.965f - kH, in = x + kPad, inW = kW - 2.f * kPad;
-    const bool lit = e.stage > 0 || e.burst;
+Btn elsPanel(const Els& e, uint64_t ms, bool* click) {
+    constexpr float kW = 0.330f, kH = 0.200f, kPad = 0.012f, kGap = 0.006f, kBtnH = 0.039f;
+    const float x = edge() - kW, y = 0.965f - kH, in = x + kPad, inW = kW - 2.f * kPad, cell = (inW - 3.f * kGap) / 4.f;
+    const float row1 = y + 0.042f, row2 = row1 + kBtnH + kGap, low = row2 + kBtnH + 0.013f;
+    const auto col = [&](int i) { return in + static_cast<float>(i) * (cell + kGap); };
+    g_under = Btn::None;
+    round(x, y, kW, kH, 0.012f, kGlass);
 
-    slat(x, y, kW, kH, kLean, kNight);
-    slat(x + kLean, y, kW - kLean, 0.0028f, 0.f, lit ? kPink : kDim);
-    slat(x, y + kH - 0.0018f, kW - kLean, 0.0018f, 0.f, kCyan);
+    // the two pages, and T to turn
+    static const struct { Btn b; const char* name; } kTabs[2] = {{Btn::TabLights, "ELS"}, {Btn::TabRadar, "RDR"}};
+    for (int i = 0; i < 2; ++i) {
+        const bool on = e.radar == (i == 1);
+        const float tx = in + static_cast<float>(i) * 0.050f;
+        touch(kTabs[i].b, tx, y + 0.009f, 0.047f, 0.026f);
+        if (on) round(tx, y + 0.009f, 0.047f, 0.026f, 0.006f, kWell);
+        label(kTabs[i].name, tx + 0.0235f, y + 0.022f, 0.0175f, on ? kAmber : kText, kCentre);
+    }
+    label("T", in + 0.108f, y + 0.022f, 0.0125f, kDim, kCentre);
 
-    // the light bar: red and blue sides swapping, faster with every stage
-    constexpr int kSegments = 10;
-    const uint64_t beat = e.stage == 1 ? 600 : e.stage == 2 ? 350 : 200;
-    const bool flip = ms / beat % 2 != 0;
-    const float seg = inW / kSegments;
-    for (int i = 0; i < kSegments; ++i) {
-        const bool red = i < kSegments / 2, on = lit && red == flip && (e.stage == 3 || e.burst || i % 2 == (red ? 0 : 1));
-        slat(in + seg * static_cast<float>(i), y + 0.014f, seg - 0.003f, 0.015f, 0.004f,
-             red ? (on ? 0xFF2A4DFF : 0x4A1226E0) : (on ? 0x2E7BFFFF : 0x122A5AE0));
+    // our own light bar: red and blue swap sides, faster with every stage
+    constexpr int kLamps = 10;
+    const float barX = in + 0.126f, lamp = (in + inW - barX) / kLamps;
+    const bool flip = ms / (e.stage == 1 ? 600 : e.stage == 2 ? 350 : 200) % 2 != 0;
+    for (int i = 0; i < kLamps; ++i) {
+        const bool red = i < kLamps / 2, on = (e.stage || e.manual) && red == flip && (e.stage != 1 || i % 2 == (red ? 0 : 1));
+        round(barX + lamp * static_cast<float>(i), y + 0.0165f, lamp - 0.0025f, 0.011f, 0.003f, red ? (on ? 0xFF2A4DFF : 0x3A1420FF) : (on ? 0x2E86FFFF : 0x12263FFF));
     }
 
-    // the three stages
-    static const struct { const char *number, *name; uint32_t colour; } kStages[3] = {
-        {"1", "CALM", 0x1496C8FF}, {"2", "FAST", 0xE07A1EFF}, {"3", "CODE 3", 0xE8207FFF}};
-    const float cell = (inW - 0.012f) / 3.f, cy = y + 0.040f;
-    for (int i = 0; i < 3; ++i) {
-        const bool on = e.stage == i + 1;
-        const float cx = in + static_cast<float>(i) * (cell + 0.006f);
-        slat(cx, cy, cell, 0.052f, 0.009f, on ? kStages[i].colour : kPlum);
-        if (on) slat(cx, cy + 0.0495f, cell - 0.009f, 0.0025f, 0.f, kWhite);
-        text(kStages[i].number, cx + cell / 2.f, cy + 0.003f, 0.025f, on ? kWhite : kDim, kCentre, kBold);
-        text(kStages[i].name, cx + cell / 2.f, cy + 0.031f, 0.0135f, on ? kWhite : kDim, kCentre, kBold);
+    if (!e.radar) {
+        const bool sound = e.siren || e.manual;
+        const auto tone = [&](Btn b) { return e.tone != b && !(sound && e.now == b) ? kUnlit : sound ? kLitPink : Look{kRaised, kDim, kText}; };
+        button(Btn::Man, "1", "MAN", nullptr, col(0), row1, cell, kBtnH, e.manual ? kLitPink : kUnlit);
+        button(Btn::Auto, "2", "AUTO", nullptr, col(1), row1, cell, kBtnH, tone(Btn::Auto));
+        button(Btn::Wail, "3", "WAIL", nullptr, col(2), row1, cell, kBtnH, tone(Btn::Wail));
+        button(Btn::Phaser, "4", "PHSR", nullptr, col(3), row1, cell, kBtnH, tone(Btn::Phaser));
+        static const struct { Btn b; const char *key, *one, *two; } kScene[4] = {
+            {Btn::LeftAlley, "5", "LEFT", "ALLEY"}, {Btn::RightAlley, "6", "RIGHT", "ALLEY"}, {Btn::TakeDown, "7", "TAKE", "DOWN"}, {Btn::Spot, "8", "SPOT", "LIGHT"}};
+        for (int i = 0; i < 4; ++i) button(kScene[i].b, kScene[i].key, kScene[i].one, kScene[i].two, col(i), row2, cell, kBtnH, e.scene >> i & 1u ? kLitTeal : kUnlit);
+    } else {
+        const auto speed = [](int v) { return v < 0 ? std::string("--") : std::to_string(v); };
+        const struct { const char* name; std::string value; uint32_t colour; } kShown[3] = {
+            {"PATROL", speed(e.own), kTeal}, {e.locked ? "LOCKED" : e.rear ? "BEHIND" : "AHEAD", speed(e.target), e.locked ? kPink : kAmber}, {"FASTEST", speed(e.fastest), kCoral}};
+        const float wide = (inW - 2.f * kGap) / 3.f;
+        for (int i = 0; i < 3; ++i) {
+            const float wx = in + static_cast<float>(i) * (wide + kGap);
+            round(wx, row1, wide, kBtnH, 0.006f, kWell);
+            label(kShown[i].name, wx + 0.007f, row1 + kBtnH / 2.f, 0.0125f, kDim);
+            label(kShown[i].value, wx + wide - 0.007f, row1 + kBtnH / 2.f, 0.029f, kShown[i].colour, kRight);
+        }
+        button(Btn::Front, "1", "FRONT", nullptr, col(0), row2, cell, kBtnH, e.rear ? kUnlit : kLitAmber);
+        button(Btn::Rear, "2", "REAR", nullptr, col(1), row2, cell, kBtnH, e.rear ? kLitAmber : kUnlit);
+        button(Btn::Lock, "3", "LOCK", nullptr, col(2), row2, cell, kBtnH, e.locked ? kLitPink : kUnlit);
+        button(Btn::Clear, "4", "CLEAR", nullptr, col(3), row2, cell, kBtnH, kUnlit);
     }
 
-    // siren and its type
-    const float ry = y + 0.104f, half = inW / 2.f;
-    const bool sound = e.siren || e.burst;
-    text("SIREN", in, ry, 0.0155f, kLav, kLeft, kBold);
-    dot(in + 0.064f, ry + 0.0075f, 0.0065f, sound ? (flip ? kPink : kYellow) : 0x2A1A5AFF);
-    text(e.burst ? "BURST" : e.siren ? "ON" : "OFF", in + 0.077f, ry, 0.0155f, sound ? kWhite : kDim, kLeft, kBold);
-    text("AUTO", in + half + 0.002f, ry, 0.0155f, kLav, kLeft, kBold);
-    if (sound) text(e.sound, in + inW, ry, 0.0155f, kCyan, kRight, kBold);
-
-    // the keys, in two rows of two
-    rect(in, y + 0.132f, inW, 0.0010f, 0x5A1A9AFF);
-    static const struct { const char *key, *does; } kKeys[4] = {{"Q", "NEXT STAGE"}, {"HOLD Q", "OFF"}, {"G", "SIREN"}, {"HOLD G", "BURST"}};
+    // the slide switch; the knob glides to its place
+    static const struct { const char* name; uint32_t colour; } kStages[4] = {{"OFF", kText}, {"CRUISE", kTeal}, {"ALERT", kCoral}, {"CODE 3", kPink}};
+    static float knob = 0.f;
+    static uint64_t drawn = 0;
+    const float want = static_cast<float>(e.stage);
+    knob = ms - drawn > 500 ? want : knob + (want - knob) * (1.f - std::exp(-static_cast<float>(ms - drawn) / 60.f));
+    if (std::fabs(want - knob) < 0.01f) knob = want;  // the overlay only repaints when something changed
+    drawn = ms;
+    const float part = cell * 2.f + kGap, stop = part / 4.f, trackY = low + 0.006f;
+    round(in, trackY, part, 0.015f, 0.0075f, kWell);
+    if (knob > 0.f) round(in + 0.002f, trackY + 0.002f, stop * (knob + 0.5f), 0.011f, 0.0055f, kStages[e.stage].colour);
     for (int i = 0; i < 4; ++i) {
-        const float kx = in + static_cast<float>(i % 2) * half, ky = y + 0.140f + static_cast<float>(i / 2) * 0.026f;
-        const float w = width(kKeys[i].key, 0.0145f, kBold) + 0.014f;
-        slat(kx, ky, w, 0.021f, 0.003f, 0x2A1A5AFF);
-        text(kKeys[i].key, kx + w / 2.f, ky + 0.0018f, 0.0145f, kCyan, kCentre, kBold);
-        text(kKeys[i].does, kx + w + 0.007f, ky + 0.0018f, 0.0145f, kLav, kLeft, kBold);
+        const float mid = in + stop * (static_cast<float>(i) + 0.5f);
+        touch(static_cast<Btn>(static_cast<int>(Btn::Stage0) + i), mid - stop / 2.f, low - 0.004f, stop, 0.046f);
+        round(mid - 0.0015f, trackY + 0.006f, 0.003f, 0.003f, 0.0015f, kDim);
+        label(kStages[i].name, mid, low + 0.034f, 0.0135f, e.stage == i ? (i ? kStages[i].colour : kWhite) : kDim, kCentre);
     }
+    box(in + stop * (knob + 0.5f) - 0.009f, trackY - 0.0035f, 0.018f, 0.022f, 0.005f, kText, kWhite);
+    label("Q", in + stop * (knob + 0.5f), trackY + 0.0075f, 0.0125f, kWell, kCentre);
+
+    // the traffic arrows
+    static const char* const kArrowKeys[4] = {"9", "0", "-", "="};
+    const float side = (cell * 2.f + kGap - 3.f * kGap) / 4.f;
+    for (int i = 0; i < 4; ++i) {
+        const Btn b = static_cast<Btn>(static_cast<int>(Btn::ArrowLeft) + i);
+        const Look& k = e.arrows == b ? kLitAmber : kUnlit;
+        const float bx = col(2) + static_cast<float>(i) * (side + kGap), cx = bx + side / 2.f, cy = low + kBtnH / 2.f + 0.002f;
+        button(b, kArrowKeys[i], "", nullptr, bx, low, side, kBtnH, k);
+        const uint32_t c = e.arrows == b ? kAmber : kDim;
+        if (i == 0) arrow(cx, cy, 0.008f, -1.f, c);
+        if (i == 1) arrow(cx - 0.006f, cy, 0.0065f, -1.f, c), arrow(cx + 0.006f, cy, 0.0065f, 1.f, c);
+        if (i == 2) arrow(cx, cy, 0.008f, 1.f, c);
+        if (i == 3) {
+            const float p[3][2] = {{cx, cy - 0.009f}, {cx + 0.010f, cy + 0.008f}, {cx - 0.010f, cy + 0.008f}};
+            poly(p, 3, c);
+            label("!", cx, cy + 0.002f, 0.0135f, kWell, kCentre);
+        }
+    }
+
+    if (g_pointer.over(x, y, kW, kH)) blockGameInput(VH_BLOCK_MOUSE);
+    *click = g_pointer.click;
+    return g_pointer.down ? g_under : Btn::None;
 }
 
 void prompt(const char* key, const std::string& t) {
-    constexpr float kSize = 0.021f, kY = 0.865f;
-    const float kw = width(key, kSize, kBold) + 0.022f, tw = width(t, kSize, kBold) + 0.030f, x = -(kw + tw) / 2.f;
-    slat(x, kY, kw + 0.004f, 0.034f, 0.008f, kPink);
-    slat(x + kw - 0.004f, kY, tw + 0.004f, 0.034f, 0.008f, kNight);
-    text(key, x + kw / 2.f, kY + 0.004f, kSize, kWhite, kCentre, kBold);
-    text(t, x + kw + tw / 2.f - 0.002f, kY + 0.004f, kSize, kWhite, kCentre, kBold);
+    constexpr float kSize = 0.021f, kY = 0.865f, kH = 0.038f;
+    const float kw = std::max(width(key, kSize) + 0.016f, 0.028f), w = kw + width(t, kSize) + 0.034f, x = -w / 2.f;
+    round(x, kY, w, kH, 0.009f, kGlass);
+    round(x + 0.005f, kY + 0.005f, kw, kH - 0.010f, 0.006f, kPink);
+    label(key, x + 0.005f + kw / 2.f, kY + kH / 2.f, kSize, kWhite, kCentre);
+    label(t, x + kw + 0.016f, kY + kH / 2.f, kSize, kWhite);
 }
 
 void guide(const std::string& t, float angle, float metres) {
-    constexpr float kSize = 0.019f, kY = 0.045f, kH = 0.036f, kArrow = 0.052f, kR = 0.0125f;
+    constexpr float kSize = 0.019f, kY = 0.045f, kH = 0.038f, kArrow = 0.042f, kR = 0.0125f;
     char dist[24];
     if (metres < 1000.f) snprintf(dist, sizeof(dist), "%.0f m", metres);
     else snprintf(dist, sizeof(dist), "%.1f km", metres / 1000.f);
-    const float tw = width(t, kSize, kBold), dw = 0.050f, w = kArrow + tw + dw + 0.034f, x = -w / 2.f;
-    slat(x, kY, kArrow, kH, 0.008f, 0x1B0F42F0);
-    slat(x + kArrow - 0.004f, kY, w - kArrow, kH, 0.008f, kNight);
-    slat(x, kY + kH - 0.0018f, w - 0.012f, 0.0018f, 0.f, kPink);
+    const float w = kArrow + width(t, kSize) + 0.082f, x = -w / 2.f;
+    round(x, kY, w, kH, 0.009f, kGlass);
     // steps of 5 degrees: the overlay only repaints when something changed
     const float a = std::round(angle / 0.0873f) * 0.0873f, dx = std::sin(a), dy = -std::cos(a), cx = x + kArrow / 2.f, cy = kY + kH / 2.f;
     static const float kShape[4][2] = {{1.f, 0.f}, {-0.8f, 0.8f}, {-0.35f, 0.f}, {-0.8f, -0.8f}};  // tip, wing, notch, wing
-    float p[8];
+    float p[4][2];
     for (int i = 0; i < 4; ++i) {
         const float u = kShape[i][0] * kR, v = kShape[i][1] * kR;
-        p[2 * i] = X(cx + u * dx - v * dy), p[2 * i + 1] = cy + u * dy + v * dx;
+        p[i][0] = cx + u * dx - v * dy, p[i][1] = cy + u * dy + v * dx;
     }
-    drawPoly(p, 4, kOrange);
-    text(t, x + kArrow + 0.010f, kY + 0.0065f, kSize, kWhite, kLeft, kBold);
-    text(dist, x + w - 0.018f, kY + 0.0065f, kSize, kCyan, kRight, kBold);
+    poly(p, 4, kPink);
+    label(t, x + kArrow, cy, kSize, kWhite);
+    label(dist, x + w - 0.014f, cy, kSize, kTeal, kRight);
 }
 
 void say(const std::string& who, const std::string& line) {
@@ -133,29 +173,24 @@ void clearCard() { g_rows.clear(); }
 
 void tick(uint64_t ms) {
     if (ms < g_lineUntil) {
-        constexpr float kSize = 0.023f, kY = 0.795f;
-        const float w = std::max(width(g_line, kSize, kBody), width(g_who, 0.017f, kBold)) + 0.050f;
-        slat(-w / 2.f, kY, w, 0.058f, 0.012f, 0x0B0620C8);
-        text(g_who, 0.f, kY + 0.005f, 0.017f, kYellow, kCentre, kBold);
-        text(g_line, 0.f, kY + 0.025f, kSize, kWhite, kCentre, kBody);
+        constexpr float kSize = 0.023f, kY = 0.793f;
+        const float w = std::max(width(g_line, kSize, kBody), width(g_who, 0.016f)) + 0.044f;
+        round(-w / 2.f, kY, w, 0.062f, 0.010f, (kGlass & 0xFFFFFF00u) | 0xC8u);
+        label(g_who, 0.f, kY + 0.017f, 0.016f, kAmber, kCentre);
+        label(g_line, 0.f, kY + 0.040f, kSize, kWhite, kCentre, kBody);
     }
     if (!g_rows.empty() && ms < g_cardUntil) {
-        constexpr float kW = 0.36f, kRow = 0.030f, kHead = 0.040f, kY = 0.11f, kSize = 0.020f;
-        const float x = rightEdge() - kW, h = kHead + kRow * static_cast<float>(g_rows.size()) + 0.012f;
-        rect(x, kY, kW, h, kNight);
-        constexpr int kSlices = 12;  // the head runs from pink to orange, like the menu's highlight
-        for (int i = 0; i < kSlices; ++i) {
-            const uint32_t g = 0x2Eu + (0x9Au - 0x2Eu) * static_cast<uint32_t>(i) / kSlices, b = 0x93u - (0x93u - 0x3Cu) * static_cast<uint32_t>(i) / kSlices;
-            rect(x + kW * static_cast<float>(i) / kSlices, kY, kW / kSlices + 0.0005f, kHead - 0.006f, 0xFF0000FFu | g << 16 | b << 8);
-        }
-        text(g_title, x + 0.014f, kY + 0.005f, 0.020f, kWhite, kLeft, kBold);
+        constexpr float kW = 0.36f, kRow = 0.031f, kHead = 0.044f, kY = 0.11f, kSize = 0.020f;
+        const float x = edge() - kW, h = kHead + kRow * static_cast<float>(g_rows.size()) + 0.010f;
+        round(x, kY, kW, h, 0.012f, kGlass);
+        round(x + 0.014f, kY + 0.013f, 0.004f, kHead - 0.024f, 0.002f, kPink);
+        label(g_title, x + 0.026f, kY + kHead / 2.f + 0.001f, 0.020f, kWhite);
         for (size_t i = 0; i < g_rows.size(); ++i) {
             const float y = kY + kHead + kRow * static_cast<float>(i);
-            if (i % 2 == 0) rect(x, y, kW, kRow, 0x1B0F4280);
-            text(g_rows[i].name, x + 0.014f, y + 0.003f, kSize, kLav, kLeft, kBody);
-            text(g_rows[i].value, x + kW - 0.014f, y + 0.003f, kSize, g_rows[i].bad ? kRed : kWhite, kRight, kBold);
+            if (i % 2 == 0) round(x + 0.007f, y, kW - 0.014f, kRow, 0.005f, kRaised);
+            label(g_rows[i].name, x + 0.016f, y + kRow / 2.f, kSize, kDim, kLeft, kBody);
+            label(g_rows[i].value, x + kW - 0.016f, y + kRow / 2.f, kSize, g_rows[i].bad ? kRed : kWhite, kRight);
         }
-        rect(x, kY + h - 0.002f, kW, 0.002f, kCyan);
     }
 }
 

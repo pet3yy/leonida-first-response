@@ -1,4 +1,4 @@
-// Everything the mod draws during play besides the menu: the emergency light controller, spoken lines, key prompts and
+// Everything the mod draws during play besides the menu: the emergency light panel, spoken lines, key prompts and
 // the result card. Drawing only, no game calls, so it can be rendered outside the game (tests/hud_preview.cpp).
 #pragma once
 #include <cstdint>
@@ -7,14 +7,26 @@
 
 namespace hud {
 
-struct Els {
-    int stage;     // 0 off, 1-3
-    bool siren;    // sounding at stage 3
-    bool burst;    // held down by hand
-    const char* sound;  // the siren sound on now
+// Every button of the panel. The order matters: els.cpp maps the number row onto Man..ArrowWarn and Front..Clear.
+enum class Btn {
+    None, Man, Auto, Wail, Phaser, LeftAlley, RightAlley, TakeDown, Spot, ArrowLeft, ArrowBoth, ArrowRight, ArrowWarn,
+    Front, Rear, Lock, Clear, TabLights, TabRadar, Stage0, Stage1, Stage2, Stage3
 };
-// Every frame it should show, bottom right.
-void elsPanel(const Els& e, uint64_t ms);
+struct Els {
+    int stage = 0;           // 0 off, 1-3
+    bool siren = false;      // sounding
+    bool manual = false;     // sounding for as long as it's held
+    Btn tone = Btn::Wail;    // Auto, Wail or Phaser: the chosen one
+    Btn now = Btn::Wail;     // Wail or Phaser: the one heard at this moment
+    unsigned scene = 0;      // bit 0 left alley, 1 right alley, 2 take down, 3 spot
+    Btn arrows = Btn::None;  // ArrowLeft..ArrowWarn
+    bool radar = false;      // the radar page
+    bool rear = false, locked = false;
+    int own = 0, target = -1, fastest = -1;  // miles an hour, -1: nothing
+};
+// Every frame it should show, bottom right. The button under the mouse while it is held down (None: none); CLICK: it
+// went down this frame.
+Btn elsPanel(const Els& e, uint64_t ms, bool* click);
 
 // Every frame it should show, bottom centre: "E  TALK TO THE DRIVER".
 void prompt(const char* key, const std::string& text);

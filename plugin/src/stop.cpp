@@ -5,6 +5,7 @@
 #include "duty.h"
 #include "els.h"
 #include "hash64.h"
+#include "host.h"
 #include "hud.h"
 #include "natives.h"
 #include "neonmenu.h"
@@ -256,7 +257,7 @@ bool callUnit() {
     if (!road(from, 80.f, &node, &heading)) return duty::log("unit: no road near"), false;
     const std::string force = duty::stations()[static_cast<size_t>(duty::station())].code;
     if (!duty::spawnPoliceCar(duty::patrolCars(duty::station())[0], node, heading, &g_unit.car)) return false;
-    if (!spawnPed(vm::name64("s_m_x_" + force + "_" + uniform::kinds(force)[0].suffix + "_00"), v3(node.x, node.y, node.z + 2.f), 0.f, &g_unit.officer)) {
+    if (!host::spawnPed(vm::name64("s_m_x_" + force + "_" + uniform::kinds(force)[0].suffix + "_00"), v3(node.x, node.y, node.z + 2.f), 0.f, &g_unit.officer)) {
         remove(g_unit.officer), remove(g_unit.car);
         return duty::log("unit: no officer"), false;
     }
@@ -425,7 +426,7 @@ void result(Do what) {
 // At most six rows, whatever the state; what has been done already is left out. Callbacks only note the choice: it runs
 // from tick(), outside the menu's own handling.
 void buildMenu() {
-    for (nm::Menu* m : {&g_menu, &g_talk, &g_checks, &g_search, &g_end}) m->items.clear(), m->cur = m->top = 0, m->compact = true;
+    for (nm::Menu* m : {&g_menu, &g_talk, &g_checks, &g_search, &g_end}) m->items.clear(), m->cur = m->top = 0;
     const auto add = [](nm::Menu& m, const char* label, const char* desc, Do what) {
         m.items.push_back(nm::button(label, desc, [what](nm::Item&) { g_do = what; }));
     };

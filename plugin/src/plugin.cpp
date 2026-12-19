@@ -1,12 +1,14 @@
-// Leonida First Response: plugin entry. Only ViceHook's public API is used, so it runs on any layer ViceHook supports.
+// Leonida First Response: plugin entry, for VISE (its own entry is in host.cpp) and for ViceHook.
 // The menu is our own (neonmenu.*), opened with F12 or the pad's View button.
 #include "natives.h"  // includes main.h, types.h and nativecaller.h
 #include "callout.h"
 #include "duty.h"
 #include "els.h"
+#include "host.h"
 #include "hud.h"
 #include "neonmenu.h"
 #include "pointer.h"
+#include "preview.h"
 #include "stop.h"
 #include "traffic.h"
 #include "uniform.h"
@@ -15,7 +17,7 @@
 
 static HMODULE g_module;
 
-static nm::Menu g_main{"PATROL MENU", {}}, g_callouts{"CALLOUTS", {}}, g_uniform{"UNIFORM", {}}, g_lights{"EMERGENCY LIGHTS", {}};
+static nm::Menu g_main{"SHIFT", {}}, g_callouts{"CALLOUTS", {}}, g_uniform{"UNIFORM", {}}, g_lights{"LIGHTS", {}};
 static int g_station = 0, g_car = 0, g_kind = 0, g_piece = 0;
 
 // Menu callbacks run inside the menu's input handling; anything that waits (teleport, outfits) runs from the
@@ -47,7 +49,7 @@ static void fillPieces() {
 }
 
 static void buildMenus() {
-    g_callouts.items.push_back(nm::button("Active Shooter", "Dispatch calls it in right away, at a public place near you. Press Y to accept.", [](nm::Item&) {
+    g_callouts.items.push_back(nm::button("Terrorist Shooting", "Dispatch calls it in right away (code 99, all units), at a public place near you. Press Y to accept.", [](nm::Item&) {
         if (!duty::onDuty()) return note("Go on duty first");
         g_pending = Pending::Callout;
         nm::close();
@@ -75,17 +77,31 @@ static void buildMenus() {
         else note("Go on duty first");
     }));
     fillForce(g_main.items[2], g_uniform.items[0]);
-    g_main.items.push_back(nm::submenu("Uniform", "Choose the uniform and which pieces of it you wear.", &g_uniform));
+    g_lights.items.push_back(nm::list("Siren", "What your car sounds. Auto swaps wail and phaser by itself. While you drive: 2, 3 and 4.", {"Wail", "Phaser", "Auto"}, els::tone(), [](nm::Item& i) {
+        if (!els::setTone(i.sel)) i.sel = 0, note("Only the wail works in this game version");
+    }));
+    static const char* const kStages[3] = {"Cruise", "Alert", "Code 3"};
     const std::vector<std::string> patterns = {"Pattern 1", "Pattern 2", "Pattern 3", "Pattern 4", "Pattern 5"};
     for (int s = 1; s <= 3; ++s)
-        g_lights.items.push_back(nm::list(("Stage " + std::to_string(s)).c_str(), "The light pattern of this stage. Shown at once if it is on now.", patterns,
+        g_lights.items.push_back(nm::list(kStages[s - 1], "The light pattern of this place of the switch. Shown at once if it is on now.", patterns,
                                           els::pattern(s) - 1, [s](nm::Item& i) { els::setPattern(s, i.sel + 1); }));
-    g_main.items.push_back(nm::submenu("Emergency Lights", "The light pattern of each stage.", &g_lights));
-    g_main.items.push_back(nm::submenu("Callouts", "Have dispatch call one in.", &g_callouts));
-    g_main.items.push_back(nm::button("Request Backup", "Call nearby units to your position. (coming soon)",
-                                      [](nm::Item&) { note("Backup isn't in yet"); }));
+    g_lights.items.push_back(nm::list("Work Lights", "How strong the alley, take down and spot lights shine.", {"Faint", "Low", "Medium", "Strong", "Blinding"}, els::brightness(),
+                                      [](nm::Item& i) { els::setBrightness(i.sel); }));
     g_main.items.push_back(nm::button("Save Position (dev)", "Writes where you stand to LeonidaFR-positions.txt, to fix station spawns.",
                                       [](nm::Item&) { g_pending = Pending::SavePos; }));
+}
+
+// The car beside the menu: from the moment the Station or Patrol Car row is chosen until the tab is left.
+static void showCar() {
+    static bool on = false;
+    const nm::Item* const row = nm::chosen();
+    const Ped me = PLAYER::PLAYER_PED_ID();
+    on = nm::tab() == &g_main && !callout::running() && (on || row == &g_main.items[1] || row == &g_main.items[2]) &&
+         !PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);  // nobody drives blind
+    const std::vector<duty::PatrolCar> cars = on ? duty::patrolCars(g_station) : std::vector<duty::PatrolCar>{};
+    preview::tick(on ? &cars[static_cast<size_t>(g_car)] : nullptr);
+    if (nm::tab())  // looking around, shooting and aiming; the names are Red Dead 2's, which this game shares where known
+        for (const Hash control : {0xA987235Fu, 0xD2047988u, 0x07CE1E61u, 0xF84FA74Fu}) PAD::DISABLE_CONTROL_ACTION(0, control, TRUE);
 }
 
 static void runPending() {
@@ -154,7 +170,8 @@ struct Meter {
 };
 
 static void scriptMain() {
-    nm::init("Leonida", "FIRST RESPONSE");
+    host::init();
+    nm::init();
     duty::init();
     traffic::init();
     els::init(g_module);
@@ -165,7 +182,9 @@ static void scriptMain() {
     Meter meter;
     for (;;) {
         meter.begin();
-        nm::tick(&g_main), meter.part(0);
+        g_lights.items[0].sel = els::tone();  // R changes it too
+        nm::status(duty::onDuty() ? std::string("ON DUTY  ") + duty::stations()[static_cast<size_t>(duty::station())].short_ : "OFF DUTY", duty::onDuty());
+        nm::tick({&g_main, &g_callouts, &g_uniform, &g_lights}), showCar(), meter.part(0);
         duty::tick(), meter.part(1);
         traffic::tick(), meter.part(2);
         els::tick(), meter.part(3);
@@ -179,7 +198,17 @@ static void scriptMain() {
 }
 
 void spawnerMain() {
-    for (;; WAIT(0)) callout::work();
+    for (;; WAIT(0)) callout::work(), preview::work();
+}
+
+// VISE keeps a plugin that hooked the game in memory, so there it's told to stop; ViceHook unloads it.
+void leonidaShutdown() {
+    if (!host::ending()) return;
+    els::shutdown();
+    stop::shutdown();
+    callout::shutdown();
+    nm::shutdown();
+    scriptUnregister(g_module);
 }
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
@@ -188,11 +217,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         scriptRegister(module, scriptMain);
         scriptRegister(module, spawnerMain);
     } else if (reason == DLL_PROCESS_DETACH) {
-        els::shutdown();
-        stop::shutdown();
-        callout::shutdown();
-        nm::shutdown();
-        scriptUnregister(module);
+        leonidaShutdown();
     }
     return TRUE;
 }

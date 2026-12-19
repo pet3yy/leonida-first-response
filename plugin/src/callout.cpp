@@ -3,6 +3,7 @@
 #include "duty.h"
 #include "els.h"
 #include "hash64.h"
+#include "host.h"
 #include "hud.h"
 #include "neonmenu.h"
 #include "pointer.h"
@@ -28,16 +29,21 @@ const Place kPlaces[] = {
 #include "places.inc"
 };
 
-constexpr int kFirst = 4;                 // patrol cars already there when the player comes, two officers in each
-constexpr int kTravelling = 5;            // on the road around the player at a time, on the way there
-constexpr int kUnits = 10;                // all of them together, at most: 20 officers
-constexpr ULONGLONG kUnitEveryMs = 2500;  // from one being sent to the next
+constexpr int kFirst = 12;                // patrol cars already there when the player comes, two officers in each
+constexpr int kTravelling = 8;            // on the road around the player at a time, on the way there
+constexpr int kUnits = 30;                // all of them together, at most: 60 officers
+constexpr ULONGLONG kUnitEveryMs = 1500;  // from one being sent to the next
 constexpr float kLost = 350.f;            // a car this far from the player is out of sight for good
 constexpr float kSetUpAt = 200.f;         // metres from the place: far enough not to see people appear
+constexpr float kPoliceAt = 320.f;        // the police already there are made from here on: each car takes about a second
+constexpr int kStaying = 3;               // cars whose officers secure the scene afterwards
 constexpr uint32_t kServicePistol = 0x63701876;
-constexpr uint32_t kShooterWeapons[] = {0xA13BCF8E, 0x3B209582, 0xE33BF980};  // assault rifle, SMG, shotgun (ViceHook's weapon list)
+constexpr uint32_t kShooterRifle = 0xA13BCF8E, kShooterBackup = 0x3B209582;  // assault rifle, SMG (ViceHook's weapon list)
+constexpr int kShooterHealth = 1500;  // no armour native in the SDK: plenty of health stands in for body armour
+constexpr float kShooterReach = 130.f;  // how far off they go for police: as far as the furthest of the cars already there
 constexpr uint32_t kOfficerWeapons[2] = {0x298D4E30, kServicePistol};         // the driver's patrol rifle
-const char* const kShooterModels[] = {"a_m_x_aa_genpop_casual_mixed_mid_00", "a_m_x_aa_daywear_casual_mixed_mid_00", "a_m_x_aa_genpoptowners_casual_mixed_low_00"};
+const char* const kShooterModels[] = {"g_m_m_guardia_00", "g_m_m_coa_cartel_00", "g_m_m_guardia_grd_00", "g_m_m_guardia_ldr_00"};
+const char* const kStreetModel = "a_m_x_aa_criminalcitycrime_casual_mixed_mid_00";  // should the game not give one of those
 
 enum class Phase { None, Offered, Responding, Scene, Over };
 Phase g_phase = Phase::None;
@@ -53,7 +59,7 @@ std::mt19937 g_rng;
 struct Shooter {
     Ped ped, target;
     int marker = 0;
-    bool down = false;
+    bool down = false, hunter = false;  // hunter: goes for the player first
     ULONGLONG lookAt = 0;  // when to look for a target again
 };
 std::vector<Shooter> g_shooters;
@@ -63,13 +69,18 @@ struct Unit {
     Ped cops[2];
     duty::PatrolCar kind;
     bool arrived = false;
-    int dressed = 0;  // how many of its starting steps are done
+    int fits = 1, good = 0;  // looks at the car's kit so far, the last in a row that found it complete
+    int dressed = 0;  // how many of the siren's starting steps are done
     ULONGLONG since = 0, movedAt = 0, orderAt = 0;
-
+    Vector3 to;  // where it was told to drive, how fast and when
+    float speed = 0.f;
+    ULONGLONG toldAt = 0;
+    ULONGLONG leaveAt = 0, boardAt = 0, awayAt = 0;  // afterwards: when to go, told to get in, driving off
     bool gone = false;  // taken off the road again
 };
 std::vector<Unit> g_units;
-int g_sent = 0, g_first = 0;  // cars sent; of those already there, how many stand
+int g_sent = 0, g_first = 0, g_spots = 0;  // cars sent; of those already there, how many stand and how many spots were tried
+bool g_streetKnown = false;
 float g_street = 0.f;         // the heading of the street at the scene
 ULONGLONG g_nextUnitAt = 0;
 
@@ -110,8 +121,23 @@ void farSirens(BOOL on) { AUDIO::_0x5228E1BFB8B1B049(on); }
 
 // ---- the scene ----
 
+// Back to the game, with something to do: an officer let go of without a task stands there for good (Dec 18).
+void sendOff(Unit& u) {
+    if (there(u.car)) els::off(u.car);
+    for (Ped& c : u.cops) {
+        if (there(c) && !down(c)) {
+            if (!there(u.car) || !seatedIn(c, u.car)) TASK::TASK_WANDER_STANDARD(c, 10.f, 10);
+            else if (VEHICLE::GET_PED_IN_VEHICLE_SEAT(u.car, -1) == c) TASK::TASK_VEHICLE_DRIVE_WANDER(c, u.car, 14.f, kNormalDriving, FALSE);
+            PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(c, FALSE);  // and it keeps that task
+        }
+        letGo(c);
+    }
+    letGo(u.car);
+    u.gone = true;
+}
+
 void release() {
-    ++g_call, g_setUp = SetUp::No;
+    ++g_call, g_setUp = SetUp::No, g_streetKnown = false;
     dropMarker();
     farSirens(FALSE);
     for (Shooter& s : g_shooters) {
@@ -119,13 +145,7 @@ void release() {
         if (s.down) letGo(s.ped);
         else remove(s.ped);
     }
-    for (Unit& u : g_units) {
-        for (Ped& c : u.cops) {
-            if (there(c)) obey(c, false);
-            letGo(c);
-        }
-        letGo(u.car);
-    }
+    for (Unit& u : g_units) sendOff(u);
     g_shooters.clear(), g_units.clear();
 }
 
@@ -153,24 +173,31 @@ bool setUp() {
     const int call = g_call;
     const Vector3 street = g_spot;
     const float heading = g_street;
-    const int count = 1 + roll(3);
+    const int count = 6 + roll(3), shift = roll(4);
     const float fx = -std::sin(heading), fy = std::cos(heading);
     for (int i = 0; i < count; ++i) {
-        const float on = 9.f * static_cast<float>(i) - 6.f;
-        Vector3 p = v3(street.x + fx * on + fy * 7.f, street.y + fy * on - fx * 7.f, street.z);
+        const float on = 12.f * static_cast<float>(i / 2) - 18.f, side = i % 2 ? 7.f : -7.f;  // both sides of the street, between the police cars
+        Vector3 p = v3(street.x + fx * on + fy * side, street.y + fy * on - fx * side, street.z);
         alignas(16) Vector3 safe{};
         if (PATHFIND::GET_SAFE_COORD_FOR_PED(p, TRUE, reinterpret_cast<Any>(&safe), 0) && apart(safe, p) < 25.f && std::fabs(safe.z - p.z) < 5.f) p = safe;
         Shooter s;
-        const char* model = kShooterModels[(i + roll(3)) % 3];
-        if (!spawnPed(vm::name64(model), v3(p.x, p.y, p.z + 1.f), 0.f, &s.ped)) {
-            duty::log("callout: no shooter from %s (ViceHook.log says why)", model);
+        const char* model = kShooterModels[(i + shift) % 4];
+        const Vector3 drop = v3(p.x, p.y, p.z + 1.f);
+        if (!host::spawnPed(vm::name64(model), drop, 0.f, &s.ped) && !host::spawnPed(vm::name64(kStreetModel), drop, 0.f, &s.ped)) {
+            duty::log("callout: no shooter from %s (see the lines above, or ViceHook.log)", model);
             continue;
         }
         if (call != g_call) return remove(s.ped), false;
         keep(s.ped), obey(s.ped, true);
-        for (const int attribute : {6, 7, 43, 107}) PED::SET_PED_COMBAT_ATTRIBUTES(s.ped, attribute, TRUE);  // best weapon, always fights, never flees, endless clips
-        PED::SET_PED_ACCURACY(s.ped, 22);
-        if (!giveWeapon(s.ped, kShooterWeapons[roll(3)])) giveWeapon(s.ped, kServicePistol);
+        s.hunter = i % 3 == 0;
+        for (const int attribute : {0, 6, 7, 43, 107}) PED::SET_PED_COMBAT_ATTRIBUTES(s.ped, attribute, TRUE);  // cover, best weapon, always fights, never flees, endless clips
+        PED::SET_PED_ACCURACY(s.ped, 70);
+        PED::SET_PED_COMBAT_ABILITY(s.ped, 2);
+        const int usual = ENTITY::GET_ENTITY_HEALTH(s.ped);
+        ENTITY::SET_ENTITY_MAX_HEALTH(s.ped, kShooterHealth);
+        ENTITY::SET_ENTITY_HEALTH(s.ped, kShooterHealth, Entity{}, FALSE, FALSE);
+        duty::log("callout: %s, health %d, was %d", model, ENTITY::GET_ENTITY_HEALTH(s.ped), usual);
+        if (!host::giveWeapon(s.ped, kShooterRifle) && !host::giveWeapon(s.ped, kShooterBackup)) host::giveWeapon(s.ped, kServicePistol);
         if (call != g_call) return remove(s.ped), false;
         s.marker = mapMarkerAddForEntity(s.ped, VH_MARKER_OBJECTIVE);
         g_shooters.push_back(s);
@@ -189,15 +216,16 @@ bool isCop(const Entity& e) {
 // Whoever the shooter goes for: police in reach first, then whoever else is close.
 Ped victim(const Shooter& s) {
     Ped best;
-    float bestAt = 70.f;
+    float bestAt = kShooterReach;
     const auto consider = [&](const Ped& p, float reach) {
         if (!there(p) || down(p)) return;
         const float d = apart(p, s.ped);
         if (d < bestAt && d < reach) best = p, bestAt = d;
     };
-    consider(me(), 60.f);
+    consider(me(), kShooterReach);
+    if (s.hunter && best.valid()) return best;
     for (const Unit& u : g_units)
-        for (const Ped& c : u.cops) consider(c, 60.f);
+        for (const Ped& c : u.cops) consider(c, kShooterReach);
     if (best.valid()) return best;
     for (const Ped& p : traffic::people(at(s.ped)))
         if (!isShooter(p) && p != me() && !isCop(p)) consider(p, 45.f);
@@ -217,14 +245,36 @@ int tickShooters(ULONGLONG now) {
         ++left;
         if (now < s.lookAt) continue;
         s.lookAt = now + 1200 + static_cast<ULONGLONG>(roll(500));
+        // Stays on the one it has: with this many police the nearest keeps changing, and every new order stops the shooting.
+        if (there(s.target) && !down(s.target) && apart(s.target, s.ped) < kShooterReach && PED::IS_PED_IN_COMBAT(s.ped, Entity{})) continue;
         const Ped t = victim(s);
-        if (!t.valid()) continue;
-        if (t != s.target || !PED::IS_PED_IN_COMBAT(s.ped, Entity{})) s.target = t, TASK::TASK_COMBAT_PED(s.ped, t, 0, 16, 0, 0);
+        if (t.valid()) s.target = t, TASK::TASK_COMBAT_PED(s.ped, t, 0, 16, 0, 0);
     }
     return left;
 }
 
 // ---- the police response ----
+
+// Where a car at FROM drives: the road by the place. The game only knows the roads around the player, so while the place
+// is far off, the last known road on the way there. The place itself may be inside a building.
+Vector3 roadTo(Vector3 from) {
+    Vector3 p;
+    float h;
+    if (road(g_spot, 180.f, &p, &h)) return p;
+    const float left = std::max(1.f, apart(from, g_spot));
+    for (float on = left - 120.f; on > 60.f; on -= 120.f)
+        if (road(v3(from.x + (g_spot.x - from.x) * on / left, from.y + (g_spot.y - from.y) * on / left, from.z), 80.f, &p, &h)) return p;
+    return g_spot;
+}
+// Tells the car where to go, if that changed since the last time. Slower for the last bit.
+void send(Unit& u, ULONGLONG now) {
+    u.toldAt = now;
+    const Vector3 from = at(u.car), to = roadTo(from);
+    const float speed = apart(from, g_spot) > 120.f ? 27.f : 16.f;
+    if (speed == u.speed && apart(to, u.to) < 20.f) return;
+    u.to = to, u.speed = speed;
+    drive(u.cops[0], u.car, to, speed, kRush, 18.f);
+}
 
 // A patrol car of the player's agency with its two officers: at the wheel and beside it, or standing by the car.
 bool makeUnit(Vector3 from, float heading, bool standing) {
@@ -240,11 +290,12 @@ bool makeUnit(Vector3 from, float heading, bool standing) {
     for (int i = 0; i < 2; ++i) {
         const float side = i ? 0.5f : -0.5f;
         const Vector3 p = standing ? v3(from.x + out.x - out.y * side, from.y + out.y + out.x * side, from.z + 1.f) : v3(from.x, from.y, from.z + 2.5f);
-        if (!spawnPed(vm::name64("s_m_x_" + force + "_" + uniform::kinds(force)[0].suffix + "_00"), p, 0.f, &u.cops[i])) continue;
+        if (!(n % 3 == 2 && host::spawnPed(vm::name64("s_m_x_aa_armoredswat_00"), p, 0.f, &u.cops[i])) &&  // every third car brings SWAT
+            !host::spawnPed(vm::name64("s_m_x_" + force + "_" + uniform::kinds(force)[0].suffix + "_00"), p, 0.f, &u.cops[i])) continue;
         keep(u.cops[i]), obey(u.cops[i], true);
         if (!standing) PED::SET_PED_INTO_VEHICLE(u.cops[i], u.car, i - 1);
-        giveWeapon(u.cops[i], kOfficerWeapons[i]);
-        PED::SET_PED_ACCURACY(u.cops[i], 30);
+        host::giveWeapon(u.cops[i], kOfficerWeapons[i]);
+        PED::SET_PED_ACCURACY(u.cops[i], 15);  // they hold the terrorists; the player is to stop them
     }
     if (!there(u.cops[0]) || call != g_call) {
         remove(u.cops[0]), remove(u.cops[1]), remove(u.car);
@@ -254,7 +305,7 @@ bool makeUnit(Vector3 from, float heading, bool standing) {
     VEHICLE::SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED(u.car, TRUE);  // the light bar goes dark with the engine off
     u.arrived = standing;
     u.since = u.movedAt = GetTickCount64();
-    if (!standing) drive(u.cops[0], u.car, g_spot, 27.f, kRush, 18.f);
+    if (!standing) send(u, u.since);
     g_units.push_back(u);
     duty::log("callout: unit %d, %s, %s, %.0f m from it, %.0f m from the player", n + 1, u.kind.name, standing ? "there already" : "on the way", apart(from, g_spot), apart(from, at(me())));
     return true;
@@ -266,14 +317,16 @@ bool clearOfUnits(Vector3 p, float metres) {
 
 // The police who were quicker: across the street on both sides of the shooters, officers behind their cars.
 void placeFirst() {
-    static const float kOn[kFirst] = {30.f, -32.f, 46.f, -48.f};
-    const int i = g_first++;
+    const int i = g_spots++;
+    const float on = (i % 2 ? -1.f : 1.f) * (30.f + 14.f * static_cast<float>(i / 2));
     const float side = i % 2 ? 1.5f : -1.5f, fx = -std::sin(g_street), fy = std::cos(g_street);
-    const Vector3 p = v3(g_spot.x + fx * kOn[i] + fy * side, g_spot.y + fy * kOn[i] - fx * side, g_spot.z);
-    Vector3 lane;  // the street may bend
+    Vector3 p = v3(g_spot.x + fx * on + fy * side, g_spot.y + fy * on - fx * side, g_spot.z), lane;
     float h = g_street;
-    const bool bend = road(p, 18.f, &lane, &h) && clearOfUnits(lane, 8.f);
-    makeUnit(bend ? lane : p, (bend ? h : g_street) + (i % 2 ? 0.9f : -0.9f), true);
+    if (road(p, 18.f, &lane, &h)) p = lane;  // the street may bend
+    else if (i >= 4) return;                 // further off it may have bent away: this could be inside a building
+    else h = g_street;
+    if (!clearOfUnits(p, 8.f) || apart(p, at(me())) < 45.f) return;  // not out of nowhere beside the player
+    g_first += makeUnit(p, h + (i % 2 ? 0.9f : -0.9f), true);
 }
 
 // Another one on the road near the player, heading there too: from behind to overtake, from the side streets, or far
@@ -297,21 +350,18 @@ void sendOnTheWay() {
     duty::log("callout: no road for another unit now");
 }
 
-// Siren, lights and markings go on in steps with pauses, so nothing else has to wait for them.
+// Kit, markings, lights and siren go on in steps with pauses, so nothing else has to wait for them.
 void dressUp(Unit& u, ULONGLONG now) {
-    static const ULONGLONG kAt[] = {300, 700, 900, 1250, 2200};
-    if (u.dressed >= 5 || now - u.since < kAt[u.dressed]) return;
-    switch (u.dressed++) {
-        case 0: els::soundOn(u.car, 0); break;
-        case 1: duty::dressPoliceCar(u.car, u.kind); break;
-        case 2: els::soundOn(u.car, 1); break;
-        case 3: els::soundOn(u.car, 2); break;
-        default:
-            duty::dressPoliceCar(u.car, u.kind);  // the kit may have put its own markings back
-            if (u.arrived) VEHICLE::SET_VEHICLE_HAS_MUTED_SIRENS(u.car, TRUE);  // parked: the lights stay on
-            duty::log("callout: a unit's lights: %d, siren: %d", VEHICLE::IS_VEHICLE_SIREN_ON(u.car), VEHICLE::IS_VEHICLE_SIREN_AUDIO_ON(u.car));
-            break;
+    if (u.good < 2 && u.fits < 16 && now - u.since >= 300ull * static_cast<ULONGLONG>(u.fits)) {
+        u.good = duty::fitPoliceCar(u.car, u.kind, u.fits++) ? u.good + 1 : 0;
+        if (u.good == 2 || u.fits == 16) duty::logPoliceCar(u.car, u.kind);
     }
+    static const ULONGLONG kAt[] = {300, 900, 1250, 2200};
+    if (u.dressed >= 4 || now - u.since < kAt[u.dressed]) return;
+    if (u.dressed < 3) return els::soundOn(u.car, u.dressed++);
+    ++u.dressed;
+    if (u.arrived) VEHICLE::SET_VEHICLE_HAS_MUTED_SIRENS(u.car, TRUE);  // parked: the lights stay on
+    duty::log("callout: a unit's lights: %d, siren: %d", VEHICLE::IS_VEHICLE_SIREN_ON(u.car), VEHICLE::IS_VEHICLE_SIREN_AUDIO_ON(u.car));
 }
 
 const Shooter* nearestShooter(Ped p) {
@@ -340,10 +390,11 @@ void tickUnits(ULONGLONG now) {
                 continue;
             }
             if (stuck && left > 90.f && !down(u.cops[0])) {  // in sight: try again
-                u.movedAt = now;
-                drive(u.cops[0], u.car, g_spot, 27.f, kRush, 18.f);
+                u.movedAt = now, u.speed = 0.f;
+                send(u, now);
                 continue;
             }
+            if (now - u.toldAt > 3000 && !down(u.cops[0])) send(u, now);
             if (left > 35.f && !stuck && !down(u.cops[0])) continue;  // stuck near the scene: the cars there block the street, so the rest on foot
             u.arrived = true;
             VEHICLE::BRING_VEHICLE_TO_HALT(u.car, 6.f, 3, FALSE, FALSE);
@@ -366,6 +417,35 @@ void tickUnits(ULONGLONG now) {
     g_units.erase(std::remove_if(g_units.begin(), g_units.end(), [](const Unit& u) { return u.gone; }), g_units.end());
 }
 
+// When it is over: back into the car and away. Until a car's turn comes its officers walk about.
+void tickLeaving(ULONGLONG now) {
+    for (Unit& u : g_units) {
+        Ped crew[2];
+        int n = 0;
+        for (const Ped& c : u.cops)
+            if (there(c) && !down(c)) crew[n++] = c;
+        if (!n || !there(u.car) || (ENTITY::IS_ENTITY_DEAD(u.car) && !seatedIn(crew[0], u.car))) { sendOff(u); continue; }  // a wreck: they go on foot
+        if (now < u.leaveAt) continue;  // 0 for the ones still on the road: they leave at once
+        bool in = true;
+        for (int i = 0; i < n; ++i) in = in && seatedIn(crew[i], u.car);
+        if (!u.boardAt) {
+            u.boardAt = now;
+            for (int i = 0; i < n; ++i)
+                if (!seatedIn(crew[i], u.car)) TASK::TASK_ENTER_VEHICLE(crew[i], u.car, 20000, i - 1, 1.f, 1);
+        } else if (!u.awayAt) {
+            if (!in && now - u.boardAt < 25000) continue;
+            for (int i = 0; i < n; ++i)  // couldn't get there
+                if (!seatedIn(crew[i], u.car)) PED::SET_PED_INTO_VEHICLE(crew[i], u.car, i - 1);
+            if (VEHICLE::GET_PED_IN_VEHICLE_SEAT(u.car, -1) != crew[0]) PED::SET_PED_INTO_VEHICLE(crew[0], u.car, -1);
+            els::off(u.car);
+            TASK::TASK_VEHICLE_DRIVE_WANDER(crew[0], u.car, 14.f, kNormalDriving, FALSE);
+            u.awayAt = now;
+            duty::log("callout: a unit leaves, %s", in ? "got in by themselves" : "put in the car");
+        } else if (now - u.awayAt > 40000 || apart(at(u.car), at(me())) > 150.f) sendOff(u);
+    }
+    g_units.erase(std::remove_if(g_units.begin(), g_units.end(), [](const Unit& u) { return u.gone; }), g_units.end());
+}
+
 // The other units on the radio, while the player drives there.
 void chatter(ULONGLONG now) {
     static const struct { const char *who, *line; } kLines[] = {
@@ -381,48 +461,48 @@ void chatter(ULONGLONG now) {
 
 void accept() {
     hud::clearCard();
-    hud::say("YOU", "Show me responding, code 3.");
+    hud::say("YOU", "Show me responding, code 99.");
     radio::play(radio::Clip::Key);
     setRoute(g_spot);
     g_marker = mapMarkerAdd(g_spot, VH_MARKER_OBJECTIVE);
     const Ped p = me();
-    if (!WEAPON::HAS_PED_GOT_WEAPON(p, kServicePistol, 0, FALSE)) duty::log("callout: service pistol given: %d", giveWeapon(p, kServicePistol));
-    g_told = g_tries = g_sent = g_first = 0;
+    if (!WEAPON::HAS_PED_GOT_WEAPON(p, kServicePistol, 0, FALSE)) duty::log("callout: service pistol given: %d", host::giveWeapon(p, kServicePistol));
+    g_told = g_tries = g_sent = g_first = g_spots = 0;
     g_nextUnitAt = 0, g_chatAt = GetTickCount64() + 11000;
     farSirens(TRUE);
     phase(Phase::Responding, g_place->name);
 }
 
 void tickResponding(ULONGLONG now) {
-    static bool routeLogged = false, told = false, street = false;
+    static bool routeLogged = false, told = false;
     const ULONGLONG passed = now - g_since;
-    if (passed < 1000) routeLogged = told = street = false;
+    if (passed < 1000) routeLogged = told = false;
     if (!routeLogged && passed > 2000) routeLogged = true, duty::log("callout: route set: %d", HUD::IS_WAYPOINT_ACTIVE());
-    if (!told && passed > 4500) told = true, dispatch("All units, shots still being fired at " + std::string(g_place->name) + ". Every available car is on the way.");
+    if (!told && passed > 4500) told = true, dispatch("Code 99, all units. Terrorist attack still in progress at " + std::string(g_place->name) + ". Every available car and SWAT are on the way.");
     chatter(now);
     tickUnits(now);
     const float left = apart(at(me()), g_spot);
-    pointer::mark(g_spot, "ACTIVE SHOOTER");
+    pointer::mark(g_spot, "TERRORIST ATTACK");
     if (left > 2.f * kSetUpAt || now < g_retryAt) return;
     g_retryAt = now + 500;
-    if (!street) {
+    if (!g_streetKnown) {
         if (left < kSetUpAt) ++g_tries;
-        if (!findStreet(g_tries > 10)) {
+        if (!findStreet(g_tries > 4)) {
             if (g_tries > 60) dispatch("All units, stand down. The call was a false alarm."), cancel("no street found, nor on the player's way");
             return;
         }
-        street = true;
+        g_streetKnown = true;
         dropMarker();
         g_marker = mapMarkerAdd(g_spot, VH_MARKER_OBJECTIVE);
-        for (const Unit& u : g_units)
-            if (!u.arrived && there(u.cops[0])) drive(u.cops[0], u.car, g_spot, 27.f, kRush, 18.f);
+        for (Unit& u : g_units)
+            if (!u.arrived && there(u.car) && there(u.cops[0])) send(u, now);
         return;
     }
     if (left > kSetUpAt) return;
     if (g_setUp == SetUp::No) g_setUp = SetUp::Asked;
     else if (g_setUp == SetUp::Done) {
         dropMarker();  // the shooters have their own
-        dispatch("You're close. Officers on scene report " + std::string(g_shooters.size() == 1 ? "at least one shooter" : "more than one shooter") + ". Use caution.");
+        dispatch("You're close. Officers on scene report " + std::string(g_shooters.size() == 1 ? "at least one terrorist" : "several terrorists") + ", heavily armed. Use extreme caution.");
         phase(Phase::Scene, "set up");
     } else if (g_setUp == SetUp::Failed) dispatch("All units, stand down. The call was a false alarm."), cancel("the game made no shooters");
 }
@@ -433,13 +513,21 @@ void secure() {
         for (const Ped& c : u.cops)
             if (there(c)) {
                 ++sent, lost += down(c);
-                if (!down(c) && !seatedIn(c, u.car)) TASK::CLEAR_PED_TASKS(c, TRUE, FALSE);
+                if (!down(c) && !seatedIn(c, u.car)) TASK::CLEAR_PED_TASKS(c, TRUE, FALSE), TASK::TASK_WANDER_IN_AREA(c, at(c), 15.f, 3.f, 4.f, TRUE);
             }
+    // The cars furthest out leave first, they block the others. The closest few stay two minutes more.
+    std::vector<Unit*> order;
+    for (Unit& u : g_units)
+        if (u.arrived && there(u.car) && ((there(u.cops[0]) && !down(u.cops[0])) || (there(u.cops[1]) && !down(u.cops[1])))) order.push_back(&u);
+    std::sort(order.begin(), order.end(), [](const Unit* a, const Unit* b) { return apart(at(a->car), g_spot) > apart(at(b->car), g_spot); });
+    const ULONGLONG now = GetTickCount64();
+    const size_t leaving = order.size() > kStaying ? order.size() - kStaying : 0;
+    for (size_t i = 0; i < order.size(); ++i) order[i]->leaveAt = now + (i < leaving ? 4000 + 1500 * i : 120000);
     clearRoute();
     farSirens(FALSE);
     ++g_done;
-    dispatch("Copy, all suspects down. Scene is secure. Good work.");
-    hud::card("SCENE SECURE", {{"Shooters stopped", std::to_string(g_shooters.size())}, {"Officers on scene", std::to_string(sent + 1)}, {"Officers lost", std::to_string(lost), lost > 0}});
+    dispatch("Copy, all terrorists down. Scene is secure. Good work.");
+    hud::card("SCENE SECURE", {{"Terrorists stopped", std::to_string(g_shooters.size())}, {"Officers on scene", std::to_string(sent + 1)}, {"Officers lost", std::to_string(lost), lost > 0}});
     phase(Phase::Over, "all shooters down");
 }
 
@@ -477,8 +565,8 @@ void summon() {
     g_yPressed = false;
     char away[32];
     snprintf(away, sizeof(away), "%.1f km", far_(*g_place) / 1000.f);
-    hud::card("CALLOUT: ACTIVE SHOOTER", {{"Place", g_place->name}, {"District", g_place->district}, {"Distance", away}, {"Response", "CODE 3", true}});
-    dispatch("All units, active shooter at " + std::string(g_place->name) + ", " + g_place->district + ".", radio::Clip::Call);
+    hud::card("CALLOUT: TERRORIST SHOOTING", {{"Place", g_place->name}, {"District", g_place->district}, {"Distance", away}, {"Response", "CODE 99 - ALL UNITS", true}});
+    dispatch("All units, all units. Code 99, terrorist shooting at " + std::string(g_place->name) + ", " + g_place->district + ".", radio::Clip::Call);
     gameRadio(g_spot);
     phase(Phase::Offered, g_place->name);
 }
@@ -511,12 +599,12 @@ void tick() {
             tickUnits(now);
             if (left == 0) return secure();
             if (apart(at(me()), g_spot) > 450.f) return dispatch("Other units have it under control."), cancel("the player left");
-            if (const Shooter* s = nearestShooter(me())) pointer::mark(s->ped, "SHOOTER");
+            if (const Shooter* s = nearestShooter(me())) pointer::mark(s->ped, "TERRORIST");
             break;
         }
         default:
-            tickUnits(now);
-            if (passed > 60000 || apart(at(me()), g_spot) > 200.f) release(), phase(Phase::None, "cleared");
+            tickLeaving(now);
+            if (g_units.empty() || apart(at(me()), g_spot) > 250.f) release(), phase(Phase::None, "cleared");
             break;
     }
 }
@@ -527,7 +615,7 @@ void work() {
         const int call = g_call;
         const bool ok = setUp();
         if (call == g_call) g_setUp = ok ? SetUp::Done : SetUp::Failed;
-    } else if (g_phase == Phase::Scene && g_first < kFirst) placeFirst();
+    } else if (g_streetKnown && g_first < kFirst && g_spots < 2 * kFirst && apart(at(me()), g_spot) < kPoliceAt) placeFirst();
     else if (GetTickCount64() > g_nextUnitAt && static_cast<int>(g_units.size()) < kUnits &&
              std::count_if(g_units.begin(), g_units.end(), [](const Unit& u) { return !u.arrived; }) < kTravelling)
         sendOnTheWay();

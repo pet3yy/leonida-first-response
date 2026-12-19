@@ -1,6 +1,7 @@
 #include "duty.h"
 
 #include "hash64.h"
+#include "host.h"
 #include "natives.h"
 #include "traffic.h"
 #include "uniform.h"
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <share.h>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <string>
 
@@ -163,8 +165,6 @@ bool goToStreet(float x, float y, Vector3* spot) {
     return false;
 }
 
-// Turns a plain car into its police version: body kit, light bar and livery. The native (unnamed in natives.h; tested
-// in game by Kerosene's authors) says nothing back, so the car's parts are compared before and after.
 std::vector<uint32_t> partsOf(Vehicle v) {
     std::vector<uint32_t> list(512);
     const int n = getVehicleParts(v, list.data(), static_cast<int>(list.size()));
@@ -172,38 +172,15 @@ std::vector<uint32_t> partsOf(Vehicle v) {
     return list;
 }
 
-void putKit(Vehicle v, uint32_t preset) { vh::invoke<void>(0x6641A3E95C5A9BCFull, v, static_cast<uint64_t>(preset)); }
-
-bool makePolice(Vehicle v, uint32_t preset) {
-    const std::vector<uint32_t> before = partsOf(v);
-    putKit(v, preset);
-    for (const ULONGLONG end = GetTickCount64() + 1000; GetTickCount64() < end;) {  // the parts are swapped over some frames
-        WAIT(0);
-        if (partsOf(v) != before) return true;
-    }
-    return false;
+bool hasAny(const std::vector<uint32_t>& parts, std::initializer_list<uint32_t> wanted) {
+    return std::find_first_of(parts.begin(), parts.end(), wanted.begin(), wanted.end()) != parts.end();
 }
 
-// Puts the force's own livery and light set on. The preset is still swapping parts in and may put its own back, so
-// the livery has to stay on for a moment before it counts.
-bool makeAgency(Vehicle v, const PatrolCar& c) {
-    ULONGLONG since = 0;
-    bool asked = false;
-    for (const ULONGLONG end = GetTickCount64() + 2000; GetTickCount64() < end; WAIT(50)) {
-        const std::vector<uint32_t> parts = partsOf(v);
-        bool all = true;
-        for (const uint32_t part : {c.livery, c.lights}) {
-            if (!part || std::find(parts.begin(), parts.end(), part) != parts.end()) continue;
-            all = false, asked = true;
-            addVehiclePart(v, part);
-        }
-        const ULONGLONG now = GetTickCount64();
-        since = !all ? 0 : since ? since : now;
-        if (since && now - since >= 300) return log("car: %s livery %08X on%s", c.code, c.livery, asked ? "" : " (the preset's own)"), true;
-    }
-    log("car: %s livery %08X or lights %08X did NOT stay on", c.code, c.livery, c.lights);
-    return false;
-}
+// What every police preset has and no plain car: the siren (found by Kerosene's authors).
+const std::initializer_list<uint32_t> kSirenParts = {0x4FD248B1, 0xE98F6CA0, 0xECEABCD5, 0x8B99F1D5};
+// The light bars: cmn_siren_roofbar1_02, 01 and 03 to 08. 02 sits on most of our models.
+const std::initializer_list<uint32_t> kRoofBars = {0xB7EC0DD7, 0x5D95D924, 0xE858EEB0, 0x928E431C, 0x2D16F82B, 0x20DC5FB6, 0x0A893310, 0xFC37966D};
+constexpr int kTries = 16;  // of fitPoliceCar, before a car is taken as it is
 
 // No door lock, no "clone key" / hotwire prompt: the two natives clear the car's immobiliser. From Kerosene (MIT),
 // whose authors checked it in game.
@@ -225,27 +202,50 @@ void unlockPoliceCars() {
 
 }  // namespace
 
+bool fitPoliceCar(Vehicle v, const PatrolCar& c, int attempt) {
+    const std::vector<uint32_t> parts = partsOf(v);
+    if (!hasAny(parts, kSirenParts) && attempt < kTries / 2) {  // the kit comes first: it takes off every part it doesn't list itself
+        if (attempt % 4 == 0) vh::invoke<void>(0x6641A3E95C5A9BCFull, v, static_cast<uint64_t>(c.preset));  // Kerosene's authors found it
+        return false;
+    }
+    bool all = true;
+    for (const uint32_t part : {c.livery, c.lights})
+        if (part && !hasAny(parts, {part})) all = false, addVehiclePart(v, part);
+    if (!hasAny(parts, kRoofBars)) {
+        // the model's own bar a few times, then the others in turn: for some models no list says which one fits
+        const uint32_t own = !std::strcmp(c.model, "bison1800") ? 0xE858EEB0 : !std::strcmp(c.model, "gauntlet4") ? 0x5D95D924 : 0xB7EC0DD7;
+        all = false, addVehiclePart(v, attempt < kTries / 2 ? own : kRoofBars.begin()[attempt % static_cast<int>(kRoofBars.size())]);
+    }
+    return all;
+}
+
+void logPoliceCar(Vehicle v, const PatrolCar& c) {
+    const std::vector<uint32_t> parts = partsOf(v);
+    uint32_t bar = 0;
+    for (const uint32_t b : kRoofBars) bar = hasAny(parts, {b}) ? b : bar;
+    log("car: %s %s: kit %s, livery %s, lights %s, roof bar %08X, %d parts", c.code, c.name, hasAny(parts, kSirenParts) ? "on" : "MISSING",
+        hasAny(parts, {c.livery}) ? "on" : "MISSING", !c.lights || hasAny(parts, {c.lights}) ? "on" : "MISSING", bar, static_cast<int>(parts.size()));
+}
+
+bool finishPoliceCar(Vehicle v, const PatrolCar& c) {
+    int good = 0;  // twice in a row: the kit swaps its parts in over some frames and may put its own back
+    for (int i = 0; i < kTries && good < 2 && ENTITY::DOES_ENTITY_EXIST(v); ++i, WAIT(300)) good = fitPoliceCar(v, c, i) ? good + 1 : 0;
+    logPoliceCar(v, c);
+    return good == 2;
+}
+
 bool spawnPoliceCar(const PatrolCar& c, Vector3 spot, float heading, Vehicle* car, bool finish) {
-    if (!spawnVehicle(vm::name64(c.model), v3(spot.x, spot.y, spot.z + 0.5f), heading, car)) {
-        log("car: the game refused %s (ViceHook.log says why)", c.model);
+    if (!host::spawnVehicle(vm::name64(c.model), v3(spot.x, spot.y, spot.z + 0.5f), heading, car)) {
+        log("car: the game refused %s (see the lines above, or ViceHook.log)", c.model);
         *car = Vehicle{};
         return false;
     }
     ENTITY::SET_ENTITY_AS_MISSION_ENTITY(*car, TRUE, TRUE);  // the game must not clear it away mid-shift
     VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY(*car, FALSE, 0, FALSE);
-    if (!finish) return putKit(*car, c.preset), unlock(*car), true;
-    const bool police = makePolice(*car, c.preset);
-    if (!police) showNotification("The car's police kit didn't go on (see LeonidaFR.log)");
-    else if (!makeAgency(*car, c)) showNotification("The car may carry another agency's markings (see LeonidaFR.log)");
+    if (!finish) fitPoliceCar(*car, c, 0);
+    else if (!finishPoliceCar(*car, c)) showNotification("The car's police kit is not complete (see LeonidaFR.log)");
     unlock(*car);
-    log("car: %s, police kit %s, counts as police: %d", c.name, police ? "on" : "NOT on", isLawVehicle(*car));
     return true;
-}
-
-void dressPoliceCar(Vehicle v, const PatrolCar& c) {
-    const std::vector<uint32_t> parts = partsOf(v);
-    for (const uint32_t part : {c.livery, c.lights})
-        if (part && std::find(parts.begin(), parts.end(), part) == parts.end()) addVehiclePart(v, part);
 }
 
 namespace {
@@ -346,9 +346,14 @@ bool onDuty() { return g_onDuty; }
 int station() { return g_station; }
 Vehicle patrolCar() { return g_car; }
 
-// Next to ViceHook.dll: the mods folder. (Our own .asi runs from a copy in %TEMP%, so not next to it.)
+// The folder the .asi is in. VISE runs it from there, or with enable_plugin_watch from a copy in .vise-hot below it.
+// ViceHook runs a copy in %TEMP%, but ViceHook.dll itself is in the mods folder.
 std::wstring modsFile(const wchar_t* name) {
     wchar_t buf[MAX_PATH] = {};
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&modsFile), &self);
+    const std::wstring own(buf, GetModuleFileNameW(self, buf, MAX_PATH));
+    if (GetModuleHandleW(L"vise_core.dll")) return own.substr(0, std::min(own.rfind(L"\\.vise-hot\\"), own.rfind(L'\\')) + 1) + name;
     HMODULE vh = GetModuleHandleW(L"ViceHook.dll");
     const DWORD n = vh ? GetModuleFileNameW(vh, buf, MAX_PATH) : 0;
     const std::wstring p(buf, n);

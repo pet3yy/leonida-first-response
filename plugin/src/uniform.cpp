@@ -2,6 +2,7 @@
 
 #include "duty.h"
 #include "hash64.h"
+#include "host.h"
 #include "natives.h"
 
 #include <algorithm>
@@ -48,7 +49,7 @@ bool insert(uint32_t outfit, uint64_t item) {
 
 // The ped as they are, wearing ITEMS in place of their clothes. Gives the outfit, to release; 0 when it failed.
 uint32_t dress(Ped p, std::vector<uint64_t> items) {
-    const uint32_t look = outfitSave(p);
+    const uint32_t look = host::outfitSave(p);
     if (!look) return 0;
     for (const uint64_t worn : clothesIn(look))
         vh::invoke<BOOL>(0x015459341C6A1F83ull, static_cast<int>(look), static_cast<int>(static_cast<uint32_t>(worn)));
@@ -58,8 +59,8 @@ uint32_t dress(Ped p, std::vector<uint64_t> items) {
         if (items.empty() || GetTickCount64() > end) break;
     }
     for (const uint64_t i : items) duty::log("uniform: the game refused piece %016llX", static_cast<unsigned long long>(i));
-    if ((all == 0 || items.size() < all) && outfitApply(p, look)) return look;
-    outfitRelease(look);
+    if ((all == 0 || items.size() < all) && host::outfitApply(p, look)) return look;
+    host::outfitRelease(look);
     return 0;
 }
 
@@ -79,7 +80,7 @@ std::string nameOf(uint64_t item) {
         if (insert(static_cast<uint32_t>(probe), item))
             for (const auto& t : kTags)
                 if (vh::invoke<BOOL>(0xE046A2B252AF148Full, probe, static_cast<int>(joaat(t.tag)))) { name = t.name; break; }
-        outfitRelease(static_cast<uint32_t>(probe));
+        host::outfitRelease(static_cast<uint32_t>(probe));
     }
     return name;
 }
@@ -101,24 +102,24 @@ bool wearFrom(const std::string& model) {
     Vector3 behind;
     behind.x = 0.f, behind.y = -3.f, behind.z = 0.f;
     Ped cop;
-    if (!spawnPed(vm::name64(model), ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(p, behind), 0.f, &cop)) {
+    if (!host::spawnPed(vm::name64(model), ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(p, behind), 0.f, &cop)) {
         if (cop.valid()) ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&cop));
-        duty::log("uniform %s: no such officer (ViceHook.log says why)", model.c_str());
+        duty::log("uniform %s: no such officer (see the lines above, or ViceHook.log)", model.c_str());
         return false;
     }
     ENTITY::SET_ENTITY_VISIBLE(cop, FALSE);
     ENTITY::FREEZE_ENTITY_POSITION(cop, TRUE);
 
-    if (!g_own) g_own = outfitSave(p);
-    const uint32_t theirs = outfitSave(cop);
+    if (!g_own) g_own = host::outfitSave(p);
+    const uint32_t theirs = host::outfitSave(cop);
     const std::vector<uint64_t> items = theirs ? clothesIn(theirs) : std::vector<uint64_t>();
     const uint32_t worn = items.empty() ? 0 : dress(p, items);
     if (worn) setPieces(items);
-    if (theirs) outfitRelease(theirs);
+    if (theirs) host::outfitRelease(theirs);
     ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&cop));  // only now: their clothes are loaded while they are here
     duty::log("uniform %s: %d pieces, %s", model.c_str(), static_cast<int>(items.size()), worn ? "on, own face kept" : "NOT put on");
     if (!worn) return false;
-    if (g_uniform) outfitRelease(g_uniform);
+    if (g_uniform) host::outfitRelease(g_uniform);
     g_uniform = worn;
     return true;
 }
@@ -159,16 +160,16 @@ bool setPiece(int piece, bool on) {
     const uint32_t worn = dress(PLAYER::PLAYER_PED_ID(), items);
     duty::log("uniform: %s %s%s", g_pieces[static_cast<size_t>(piece)].name.c_str(), on ? "on" : "off", worn ? "" : ", FAILED");
     if (!worn) return g_pieces[static_cast<size_t>(piece)].on = !on, false;
-    outfitRelease(worn);  // g_uniform stays: it keeps the pieces that are off loaded
+    host::outfitRelease(worn);  // g_uniform stays: it keeps the pieces that are off loaded
     return true;
 }
 
 void takeOff() {
     if (g_own) {
-        if (outfitApply(PLAYER::PLAYER_PED_ID(), g_own)) outfitRelease(g_own), g_own = 0;
+        if (host::outfitApply(PLAYER::PLAYER_PED_ID(), g_own)) host::outfitRelease(g_own), g_own = 0;
         else duty::log("uniform: own clothes failed to go back on, kept for the next time off duty");
     }
-    if (g_uniform) outfitRelease(g_uniform), g_uniform = 0;
+    if (g_uniform) host::outfitRelease(g_uniform), g_uniform = 0;
     g_pieces.clear();
 }
 

@@ -1,6 +1,7 @@
-// NeonMenu: the plugin's own menu, drawn with ViceHook's overlay calls (no ViceMenu/Kerosene involved).
-// Look: Vice City night, slanted neon rows, synthwave banner. Layout idea (banner / subtitle / list / description)
-// follows the familiar police-mod menus; all art is drawn from rects, polys and lines, so there are no assets.
+// The mod's own menu, drawn with the overlay calls in the look of the light panel (ui.h). Two forms: a window with tabs,
+// the choices on the left and what they mean on the right; and a small card for menus used in the middle of play.
+// The window takes the mouse from the camera; the card leaves it, and answers to it only where the cursor is free.
+// Keyboard and pad work on both.
 #pragma once
 #include "main.h"
 
@@ -24,10 +25,9 @@ struct Item {
 };
 
 struct Menu {
-    std::string subtitle;
+    std::string subtitle;  // the tab's name, or the card's title
     std::vector<Item> items;
     int cur = 0, top = 0;
-    bool compact = false;  // no banner: for menus used in the middle of play
 };
 
 inline Item button(const char* label, const char* desc, std::function<void(Item&)> fn = {}) {
@@ -46,20 +46,21 @@ inline Item submenu(const char* label, const char* desc, Menu* m) {
 }
 
 // From the script thread, once.
-void init(const char* bannerTitle, const char* tagline);
+void init();
 // Closes the menu (it fades out). Any time on the script thread.
 void close();
-// Opens M on its own instead of the root menu; Back closes it. M has to outlive the menu.
+// Opens M on its own as a card, instead of the window; Back closes it. M has to outlive the menu.
 void open(Menu* m);
 bool isOpen();
+// Of the window: the row the cursor is on, and the tab; null while it is closed.
+const Item* chosen();
+const Menu* tab();
 bool isOpen(const Menu* root);  // M or a submenu of it, opened with open(M)
-// The game window's width / height, for anything else that draws.
-float aspect();
-// Width of a text in window heights. Measured once and remembered: measuring is the slow part of drawing.
-float textWidth(const std::string& s, float size, int font);
+// At the top right of the window: where the shift stands, in colour while on duty.
+void status(const std::string& text, bool onDuty);
 // From DllMain on detach.
 void shutdown();
-// Every frame from the script loop: reads input, draws. Pass the root menu.
-void tick(Menu* root);
+// Every frame from the script loop: reads input, draws. Pass the window's tabs.
+void tick(const std::vector<Menu*>& tabs);
 
 }  // namespace nm

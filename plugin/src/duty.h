@@ -39,10 +39,16 @@ Vehicle patrolCar();
 // Script fiber only: these wait for the world to stream in and for outfits to load.
 bool goOnDuty(int station, int car, int uniformKind);
 void goOffDuty();
-// A car with the force's kit, markings and light set; the caller owns it. FALSE: none came.
-// FINISH false: doesn't wait for the kit; dressPoliceCar has to put the markings on a moment later.
+// A car with the force's kit, markings, light set and roof bar; the caller owns it. FALSE: none came.
+// FINISH false: doesn't wait for all that; fitPoliceCar has to be called on it until it is content.
 bool spawnPoliceCar(const PatrolCar& c, Vector3 spot, float heading, Vehicle* car, bool finish = true);
-void dressPoliceCar(Vehicle v, const PatrolCar& c);
+// One step of making V the car C: puts on what is missing. TRUE: nothing was, at this moment. Call it some 300 ms apart,
+// ATTEMPT counting up from 0, until it says so twice in a row (16 times at most).
+bool fitPoliceCar(Vehicle v, const PatrolCar& c, int attempt);
+// All those steps, waiting. FALSE: something doesn't stay on.
+bool finishPoliceCar(Vehicle v, const PatrolCar& c);
+// What the car has and lacks, into the log.
+void logPoliceCar(Vehicle v, const PatrolCar& c);
 // Every frame from the script loop: keeps the real police off the player, and police cars unlocked, while on duty.
 void tick();
 // Once, before the loop: undoes a wanted level limit left by a plugin reload in the middle of a shift.

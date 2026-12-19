@@ -1,4 +1,4 @@
-// Callouts: dispatch calls one in, the player accepts, follows the route and deals with it. So far: active shooter.
+// Callouts: dispatch calls one in, the player accepts, follows the route and deals with it. So far: terrorist shooting.
 #pragma once
 #include <string>
 
@@ -14,7 +14,7 @@ void tick();
 // the keys and the screen mustn't wait for that.
 void work();
 
-// Dispatch calls in an active shooter at a public place nearby. Script loop only, on duty.
+// Dispatch calls in a terrorist shooting at a public place nearby. Script loop only, on duty.
 void summon();
 // Waiting for the player's answer now? Nothing else should ask for a key then.
 bool offered();
